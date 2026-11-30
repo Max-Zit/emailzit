@@ -113,7 +113,10 @@ type Page struct {
 	HostZit string
 	// Approvals is the number of four-eyes requests waiting (staff, when on).
 	Approvals int
-	Data      any
+	// Update is the notice that a newer version is available (only for
+	// administrators; see updatenotice.go).
+	Update *updateNotice
+	Data   any
 }
 
 // T translates a text for the page language.
@@ -288,6 +291,9 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 				p.Approvals = -1 // on, nothing waiting
 			}
 		}
+	}
+	if p.Update == nil {
+		p.Update = s.updateNoticeFor(r.Context(), p.User, r.URL.Path)
 	}
 	if p.User != nil && p.User.CustomerID != "" && p.Customer == nil {
 		if c, err := s.store.CustomerByID(r.Context(), p.User.CustomerID); err == nil {

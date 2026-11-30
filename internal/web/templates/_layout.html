@@ -51,6 +51,7 @@
     </form>
   </header>
   <main>
+    {{with .Update}}<div class="flash upd" role="status">{{template "icon" "download"}}<span class="upd-text">{{$.T "EmailZit %s is available (installed: %s)." .Version .Installed}}</span><span class="upd-actions"><a class="btn primary sm" href="/settings/version">{{$.T "Install"}}</a><a class="btn secondary sm" href="{{.NotesURL}}" target="_blank" rel="noopener">{{$.T "Release notes"}}</a><form method="post" action="/settings/version/hide-notice"><button class="iconbtn" title="{{$.T "Hide for 5 days"}}" aria-label="{{$.T "Hide for 5 days"}}">&times;</button></form></span></div>{{end}}
     {{if .DevNo2FA}}<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.T "Development mode: two-factor sign-in is switched off (--dev-no-2fa). Never use this on a real server."}}</span></div>{{end}}
     {{if .Flash}}{{if .FlashErr}}<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.Flash}}</span></div>{{else}}<div class="flash ok" role="status">{{template "icon" "check"}}<span>{{.Flash}}</span></div>{{end}}{{end}}
     {{if .Error}}<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.Error}}</span></div>{{end}}

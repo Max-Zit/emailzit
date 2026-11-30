@@ -351,3 +351,19 @@ func (s *Store) SetCustomerUserDisabled(ctx context.Context, customerID string, 
 	}
 	return err
 }
+
+// UpdateNoticeHidden is the version a user hid the "new version" notice
+// for and until when (five days); "" and nil when it was never hidden.
+func (s *Store) UpdateNoticeHidden(ctx context.Context, userID int64) (string, *time.Time, error) {
+	var v string
+	var until *time.Time
+	err := s.db.QueryRow(ctx, `SELECT update_hidden_version, update_hidden_until FROM users WHERE id=$1`, userID).Scan(&v, &until)
+	return v, until, err
+}
+
+// HideUpdateNotice hides the notice of version for a user until the given
+// time. A newer version shows it again at once.
+func (s *Store) HideUpdateNotice(ctx context.Context, userID int64, version string, until time.Time) error {
+	_, err := s.db.Exec(ctx, `UPDATE users SET update_hidden_version=$2, update_hidden_until=$3 WHERE id=$1`, userID, version, until)
+	return err
+}

@@ -332,3 +332,57 @@ func TestRenderRoutes(t *testing.T) {
 		}
 	})
 }
+
+func TestRenderSpamhaus(t *testing.T) {
+	base := Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit", CertFile: "/a", KeyFile: "/b", Rspamd: true}
+
+	// free lists: what a server without a subscription gets
+	got := renderMap(t, base)
+	if !strings.Contains(got[PostfixMain], "zen.spamhaus.org=127.0.0.[2..11]*3") {
+		t.Error("the free Spamhaus list is not in postscreen")
+	}
+	if rbl := got[RspamdLocal+"/rbl.conf"]; strings.Contains(rbl, "enabled = false") || strings.Contains(rbl, "dq.spamhaus.net") {
+		t.Errorf("rbl.conf changes Rspamd's defaults although nothing was asked for:\n%s", rbl)
+	}
+
+	// paid subscription: every Spamhaus query carries the key
+	s := base
+	s.SpamhausDQS = "abcd1234key"
+	got = renderMap(t, s)
+	main := got[PostfixMain]
+	if !strings.Contains(main, "abcd1234key.zen.dq.spamhaus.net=127.0.0.[2..11]*3") || strings.Contains(main, "zen.spamhaus.org") {
+		t.Errorf("postscreen does not use the subscription:\n%s", main)
+	}
+	rbl := got[RspamdLocal+"/rbl.conf"]
+	if !strings.Contains(rbl, `rbl = "abcd1234key.zen.dq.spamhaus.net"`) || !strings.Contains(rbl, `rbl = "abcd1234key.dbl.dq.spamhaus.net"`) {
+		t.Errorf("Rspamd does not use the subscription:\n%s", rbl)
+	}
+	if !strings.Contains(main, "bl.spamcop.net") || !strings.Contains(main, "list.dnswl.org") {
+		t.Error("the other lists disappeared with a subscription")
+	}
+
+	// switched off: no Spamhaus anywhere, the rest stays
+	s = base
+	s.SpamhausOff = true
+	got = renderMap(t, s)
+	main = got[PostfixMain]
+	if strings.Contains(main, "spamhaus") {
+		t.Errorf("Spamhaus still in postscreen although switched off:\n%s", main)
+	}
+	if !strings.Contains(main, "bl.spamcop.net=127.0.0.2*2") || !strings.Contains(main, "psbl.surriel.com") || !strings.Contains(main, "list.dnswl.org") {
+		t.Error("the other block lists are gone too")
+	}
+	rbl = got[RspamdLocal+"/rbl.conf"]
+	if !strings.Contains(rbl, "spamhaus {\n    enabled = false;") || !strings.Contains(rbl, "DBL {\n    enabled = false;") {
+		t.Errorf("Rspamd still asks Spamhaus:\n%s", rbl)
+	}
+
+	// a key that could change the host name is refused
+	for _, bad := range []string{"key with space", "key.other.net", "ab", "KEY-123", strings.Repeat("a", 65)} {
+		s = base
+		s.SpamhausDQS = bad
+		if err := s.Validate(); err == nil {
+			t.Errorf("Spamhaus key %q accepted", bad)
+		}
+	}
+}

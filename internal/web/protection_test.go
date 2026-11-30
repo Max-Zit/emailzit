@@ -54,3 +54,31 @@ func TestOutboundSPF(t *testing.T) {
 		t.Fatal("a record with the address counts as missing")
 	}
 }
+
+func TestSpamhausSetting(t *testing.T) {
+	m := defaultMail()
+	m.SpamhausDQS = "  ABCD1234key  "
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if m.SpamhausDQS != "abcd1234key" {
+		t.Fatalf("the key was not tidied up: %q", m.SpamhausDQS)
+	}
+	for _, bad := range []string{"key with space", "key.zen.example.net", "ab", "key/../x"} {
+		b := defaultMail()
+		b.SpamhausDQS = bad
+		if err := b.Validate(); err == nil {
+			t.Errorf("accepted the key %q", bad)
+		}
+	}
+	b := defaultMail()
+	b.SpamhausDQS, b.SpamhausOff = "abcd1234key", true
+	if err := b.Validate(); err == nil {
+		t.Error("a subscription together with Spamhaus switched off was accepted")
+	}
+	o := defaultMail()
+	o.SpamhausOff = true
+	if err := o.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}

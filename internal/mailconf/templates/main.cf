@@ -152,12 +152,16 @@ milter_mail_macros = i {mail_addr} {client_addr} {client_name} {auth_authen}
 {{- end}}
 
 # ---- postscreen in front of port 25: botnets that talk before the
-# greeting or are on DNS block lists never reach smtpd (one listing on
-# Spamhaus ZEN is enough, others count less; DNSWL lowers the score).
+# greeting or are on DNS block lists never reach smtpd (a listing on
+# Spamhaus ZEN counts 3, the other lists 2; DNSWL lowers the score).
+# Spamhaus is left out or asked with a subscription key when the operator
+# chose that under Settings - Mail - Protection.
 # The answers are checked, so a refusing resolver lists nobody.
 postscreen_greet_action = enforce
 postscreen_dnsbl_action = enforce
 postscreen_dnsbl_threshold = 3
 postscreen_dnsbl_allowlist_threshold = -2
-postscreen_dnsbl_sites = zen.spamhaus.org=127.0.0.[2..11]*3, bl.spamcop.net=127.0.0.2*2, psbl.surriel.com=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[1..3]*-2
-postscreen_cache_map = btree:$data_directory/postscreen_cache
+{{if .SpamhausOff}}postscreen_dnsbl_sites = bl.spamcop.net=127.0.0.2*2, psbl.surriel.com=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[1..3]*-2
+{{else if .SpamhausDQS}}postscreen_dnsbl_sites = {{.SpamhausDQS}}.zen.dq.spamhaus.net=127.0.0.[2..11]*3, bl.spamcop.net=127.0.0.2*2, psbl.surriel.com=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[1..3]*-2
+{{else}}postscreen_dnsbl_sites = zen.spamhaus.org=127.0.0.[2..11]*3, bl.spamcop.net=127.0.0.2*2, psbl.surriel.com=127.0.0.2*2, list.dnswl.org=127.0.[0..255].[1..3]*-2
+{{end}}postscreen_cache_map = btree:$data_directory/postscreen_cache

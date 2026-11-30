@@ -75,6 +75,16 @@ type Settings struct {
 	// OutboundIPs are extra addresses for outgoing mail, each with its own
 	// host name (HELO, PTR); customers are assigned to one.
 	OutboundIPs []OutboundIP
+	// SpamhausDQS is the key of a paid Spamhaus subscription (Data Query
+	// Service). With it the lists are asked as <key>.zen.dq.spamhaus.net,
+	// which is what their terms require of a hosting company; without it
+	// the free lists are used, and those are allowed only for low volume
+	// and non-commercial use.
+	SpamhausDQS string
+	// SpamhausOff leaves the Spamhaus lists out altogether, for an operator
+	// who has no subscription and is above their free use. The other lists
+	// (SpamCop, PSBL, DNSWL) and all the rest of the protection stay on.
+	SpamhausOff bool
 	// Routes send the mail of single RECIPIENT domains another way: over a
 	// relay the receiver accepts, or directly past the smart host. A large
 	// receiver can refuse a whole address range of a hosting provider
@@ -161,6 +171,8 @@ var (
 	// relative to the Postfix queue directory (smtpd runs chrooted there)
 	relPathRE = regexp.MustCompile(`^[a-z]+/[a-z-]+$`)
 	tokenRE   = regexp.MustCompile(`^[0-9a-f]{32,128}$`)
+	// a Spamhaus Data Query Service key (it becomes part of a host name)
+	dqsRE = regexp.MustCompile(`^[a-z0-9]{8,64}$`)
 )
 
 // Validate checks every value that goes into a file.
@@ -172,6 +184,8 @@ func (s *Settings) Validate() error {
 		return errors.New("invalid message size")
 	case !dbRE.MatchString(s.DBName):
 		return errors.New("invalid database name")
+	case s.SpamhausDQS != "" && !dqsRE.MatchString(s.SpamhausDQS):
+		return errors.New("invalid Spamhaus key")
 	case !pathRE.MatchString(s.CertFile) || !pathRE.MatchString(s.KeyFile):
 		return errors.New("invalid certificate path")
 	case s.Relay != "" && !relayRE.MatchString(s.Relay):
@@ -369,7 +383,7 @@ const (
 // instead of leaving an old one behind (antivirus.conf alone is removed).
 func rspamdFiles(s Settings) ([]File, error) {
 	names := []string{"dkim_signing.conf", "arc.conf", "redis.conf", "actions.conf", "milter_headers.conf", "worker-proxy.inc", "worker-controller.inc", "options.inc",
-		"multimap.conf", "composites.conf", "settings.conf", "force_actions.conf", "phishing.conf"}
+		"multimap.conf", "composites.conf", "settings.conf", "force_actions.conf", "phishing.conf", "rbl.conf"}
 	data := struct {
 		Settings
 		RiskyMap        string

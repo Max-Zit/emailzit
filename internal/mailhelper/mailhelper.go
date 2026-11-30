@@ -60,6 +60,10 @@ type Request struct {
 	RelayPassword string `json:"relay_password,omitempty"`
 	ClamAV        bool   `json:"clamav,omitempty"`    // virus scan on
 	IPv4Only      bool   `json:"ipv4_only,omitempty"` // send to other servers over IPv4 only
+	// SpamhausDQS is the key of a paid Spamhaus subscription (empty: their
+	// free lists), SpamhausOff leaves their lists out altogether.
+	SpamhausDQS string `json:"spamhaus_dqs,omitempty"`
+	SpamhausOff bool   `json:"spamhaus_off,omitempty"`
 	// AllowRiskyAttachments: programs, scripts and macro documents are not refused
 	AllowRiskyAttachments bool `json:"allow_risky_attachments,omitempty"`
 	// AllowDMARCFailures: mail the sender's own domain declares forged

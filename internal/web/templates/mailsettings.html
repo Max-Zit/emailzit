@@ -31,6 +31,17 @@
     <small class="muted">{{.T "For example .exe, .js, .vbs, .bat, .lnk, .iso, .docm and .xlsm: the usual way ransomware arrives. The sender is told to share such files by link."}}</small>
     <label class="check"><input type="checkbox" name="block_dmarc_failures" value="1" {{if not .Data.AllowDMARCFailures}}checked{{end}}>{{.T "Refuse mail that the sender's own domain declares forged (DMARC p=reject), and treat p=quarantine mail as spam"}}</label>
     <small class="muted">{{.T "A domain with a strict DMARC policy says that mail which passes neither SPF nor DKIM does not come from it; the large providers refuse it. Mailing lists and forwarded mail break DMARC by nature and are left to the spam score."}}</small>
+    <div class="cols">
+      <label>{{.T "Spamhaus block lists"}}
+        <select name="spamhaus">
+          <option value="free" {{if and (not .Data.SpamhausOff) (not .Data.SpamhausDQS)}}selected{{end}}>{{.T "Free lists"}}</option>
+          <option value="dqs" {{if .Data.SpamhausDQS}}selected{{end}}>{{.T "Paid subscription (Data Query Service)"}}</option>
+          <option value="off" {{if .Data.SpamhausOff}}selected{{end}}>{{.T "Do not ask Spamhaus"}}</option>
+        </select>
+      </label>
+      <label>{{.T "Subscription key"}}<input type="text" name="spamhaus_key" value="{{.Data.SpamhausDQS}}" maxlength="64" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <small class="muted">{{.T "Spamhaus is the strongest of the block lists at port 25. Their free lists may be used for private use and small volume only; whoever sells hosting or mail needs their paid subscription (Data Query Service), whose key becomes part of every query. Without Spamhaus the other lists (SpamCop, PSBL) and the rest of the protection keep working."}}</small>
     <p class="small">{{.T "Always on: messages with known phishing links (PhishTank) and messages whose sender poses as someone of this server in the name get \"[Phishing?]\" in front of the subject; spam sent by signed-in users is refused, and a mailbox whose mail is refused as spam or virus 3 times within an hour can no longer send (the administrators and the mailbox are told); unknown servers on DNS block lists or talking before the greeting are turned away at port 25."}}</p>
   </section>
   <section class="panel" id="cleanup">

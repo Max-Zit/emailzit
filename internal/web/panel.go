@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,10 @@ import (
 // login may see: staff everything, a customer login only its customer.
 // Every store call gets the scope, so the ownership check lives in the
 // store queries, never in the templates.
+
+// spamhausKeyRE is a Spamhaus Data Query Service key: it becomes part of
+// the host name the server asks, so nothing else may be in it.
+var spamhausKeyRE = regexp.MustCompile(`^[a-z0-9]{8,64}$`)
 
 func scopeOf(r *http.Request) store.Scope {
 	u := userFrom(r)
@@ -87,6 +92,12 @@ type MailSettings struct {
 	// AllowDMARCFailures: mail that the sender's own domain declares forged
 	// (DMARC p=reject) is accepted anyway (it is refused by default).
 	AllowDMARCFailures bool `json:"allow_dmarc_failures,omitempty"`
+	// SpamhausDQS is the key of a paid Spamhaus subscription; empty means
+	// their free lists (allowed only for low volume and non-commercial
+	// use) unless SpamhausOff is set.
+	SpamhausDQS string `json:"spamhaus_dqs,omitempty"`
+	// SpamhausOff leaves the Spamhaus lists out altogether.
+	SpamhausOff bool `json:"spamhaus_off,omitempty"`
 	// ExtraSignatures adds Sanesecurity's free signatures to the virus scan.
 	ExtraSignatures bool `json:"extra_signatures,omitempty"`
 	// OutboundIPs are extra sending addresses customers can be given.
@@ -138,6 +149,15 @@ func (m *MailSettings) Validate() error {
 	if len(m.RelayUser) > 256 || strings.ContainsAny(m.RelayUser, " \t\r\n:") {
 		return errors.New("the user name of the smart host is not valid")
 	}
+	m.SpamhausDQS = strings.TrimSpace(strings.ToLower(m.SpamhausDQS))
+	if m.SpamhausDQS != "" {
+		if m.SpamhausOff {
+			return errors.New("Either a Spamhaus subscription or no Spamhaus at all, not both.")
+		}
+		if !spamhausKeyRE.MatchString(m.SpamhausDQS) {
+			return errors.New("The Spamhaus key is the one from your subscription: 8 to 64 letters and digits.")
+		}
+	}
 	if err := m.validateRoutes(); err != nil {
 		return err
 	}
@@ -174,7 +194,11 @@ func (s *Server) handleMailSettingsSave(w http.ResponseWriter, r *http.Request) 
 		RelayHost: r.FormValue("relay_host"), RelayUser: r.FormValue("relay_user"),
 		AllowRiskyAttachments: r.FormValue("block_attachments") != "1", AllowDMARCFailures: r.FormValue("block_dmarc_failures") != "1",
 		ExtraSignatures: r.FormValue("extra_signatures") == "1", NoticeTo: r.FormValue("notice_to"),
-		JunkDays: formInt(r, "junk_days"), TrashDays: formInt(r, "trash_days")}
+		SpamhausOff: r.FormValue("spamhaus") == "off",
+		JunkDays:    formInt(r, "junk_days"), TrashDays: formInt(r, "trash_days")}
+	if r.FormValue("spamhaus") == "dqs" {
+		m.SpamhausDQS = r.FormValue("spamhaus_key") // checked in Validate
+	}
 	if err := m.parseOutboundIPs(r.FormValue("outbound_ips")); err != nil {
 		s.showMailSettings(w, r, http.StatusBadRequest, m, err.Error())
 		return
@@ -208,7 +232,7 @@ func (s *Server) handleMailSettingsSave(w http.ResponseWriter, r *http.Request) 
 	} else if n > 0 {
 		s.audit(r, "customer.outbound_ip", "settings", "%d customers send from the server's address again (their address was removed)", n)
 	}
-	s.audit(r, "settings.mail", "settings", "host name %q, verification %v, dedicated %v, max message %d MB, smart host %q (login %q), virus scan %v, IPv4 only %v, risky attachments allowed %v, DMARC failures allowed %v, extra signatures %v, outbound addresses %d, notices to %q", m.Hostname, m.RequireVerification, m.Dedicated, m.MaxMessageMB, m.RelayHost, m.RelayUser, m.ClamAV, m.IPv4Only, m.AllowRiskyAttachments, m.AllowDMARCFailures, m.ExtraSignatures, len(m.OutboundIPs), m.NoticeTo)
+	s.audit(r, "settings.mail", "settings", "host name %q, verification %v, dedicated %v, max message %d MB, smart host %q (login %q), virus scan %v, IPv4 only %v, risky attachments allowed %v, DMARC failures allowed %v, Spamhaus off %v subscription %v, extra signatures %v, outbound addresses %d, notices to %q", m.Hostname, m.RequireVerification, m.Dedicated, m.MaxMessageMB, m.RelayHost, m.RelayUser, m.ClamAV, m.IPv4Only, m.AllowRiskyAttachments, m.AllowDMARCFailures, m.SpamhausOff, m.SpamhausDQS != "", m.ExtraSignatures, len(m.OutboundIPs), m.NoticeTo)
 	s.applyMail(r)
 	go s.publishAllDNS(context.WithoutCancel(r.Context()))
 	s.redirect(w, r, "/settings/mail", "Saved.")

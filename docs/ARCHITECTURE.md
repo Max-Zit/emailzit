@@ -19,7 +19,7 @@ languages. Shared decisions with HostZit live in `zit-hosting/INTEGRATION.md`
 | Rspamd + Valkey/Redis | Debian/Rspamd packages | spam, greylisting, DNSBLs, DKIM signing, ARC, DMARC checks, rate data; ClamAV optional |
 | Unbound | Debian package | local validating resolver: 127.0.0.1:5335 for Rspamd (block lists refuse public resolvers); also 127.0.0.1:53 for the whole server when no other DNS server uses port 53 (not with HostZit's PowerDNS), then Postfix checks DANE |
 | ClamAV + Sanesecurity | Debian package + signatures downloaded by the mail helper | optional virus scan of whole messages; Sanesecurity's files are installed only when their GPG signature (gpgv, key embedded) checks out |
-| Webmail | PHP-FPM pool as its own user | Roundcube from Debian (proposed) or SnappyMail — see 6 |
+| Webmail | part of emailzit-server (Go) | our own webmail: IMAP/SMTP over the loopback with short-lived tokens — see 6 |
 | nginx | Debian package | front for webmail, autoconfig, MTA-STS, ACME HTTP-01; shared with HostZit when both are installed |
 
 Target OS: **Debian 13** (amd64/arm64) for packages and appliance images
@@ -145,15 +145,19 @@ autoconfig/autodiscover + SRV records (RFC 6186/8314).
   DNS-01 through HostZit when available.
 - DMARC aggregate reports received and shown per domain (later).
 
-## 6. Webmail (to decide)
+## 6. Webmail (built: our own, since 0.6)
 
-- **Roundcube (GPLv3+) — proposed.** In Debian, so security updates come
-  with `apt`; known to every cPanel user; plugins for ManageSieve and
-  password change; we add a small plugin for sign-in from the panel (SSO
-  link). Runs in its own PHP-FPM pool/user, database in the same PostgreSQL.
-- SnappyMail (AGPL): lighter and faster, no database, but not in Debian —
-  we would have to ship and update its release ourselves.
-- Own webmail later (after the panels are mature), if wanted.
+Stefan chose our own webmail over Roundcube or SnappyMail ("da ne koristimo
+nista tudje"), so there is no PHP on the machine at all.
+
+- Part of `emailzit-server` (`internal/webmail`), written in Go. It talks
+  IMAP to Dovecot and SMTP to Postfix over the loopback (127.0.0.1:143 and
+  127.0.0.1:465) with short-lived webmail tokens; `mda_logins` accepts
+  `kind='webmail'` only from 127.0.0.1/::1.
+- A mailbox user signs in at `/mail` with the web password and the second
+  factor, never with an app password: mail programs use app passwords only.
+- No extra service, no extra database, no PHP-FPM pool; it is updated with
+  the server itself.
 
 ## 7. How it compares to cPanel/WHM mail
 
@@ -168,7 +172,7 @@ autoconfig/autodiscover + SRV records (RFC 6186/8314).
 | Max hourly emails per domain, View Relayers/Sent Summary | finer limits (mailbox/customer/server) + automatic abuse detection and hold |
 | Configure Mail Client | autoconfig/autodiscover, Apple profile, QR for phones |
 | Address Importer | CSV import of mailboxes/forwarders; IMAP migration from any server; cPanel account import |
-| Webmail (Roundcube) | Roundcube with sign-in from the panel |
+| Webmail | our own webmail in the server, signed in from the panel or at /mail |
 | Calendars and Contacts, Mailing Lists | later (to decide) |
 | BoxTrapper, GPG Encryption | no (BoxTrapper causes backscatter) |
 | Resellers | no (Stefan's decision) |

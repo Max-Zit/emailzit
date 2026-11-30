@@ -99,3 +99,30 @@ jobs:
                    mtasts:FuzzParse mtasts:FuzzNetstring; do
             go test "./internal/${t%%:*}" -run '^$' -fuzz "^${t##*:}\$" -fuzztime 20s
           done
+
+  licenses:
+    # A new or updated library (a Dependabot pull request too) must have a
+    # license known to be compatible with the AGPL-3.0, and the committed
+    # THIRD_PARTY_LICENSES.md, which the programs and packages carry, must
+    # list it.
+    name: Third-party licenses
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: tools/licenses passes and its output is THIRD_PARTY_LICENSES.md
+        run: |
+          o="$RUNNER_TEMP/bin"; mkdir -p "$o"
+          for t in amd64/emailzit-server arm64/emailzit-server amd64/emailzit-sendmail arm64/emailzit-sendmail; do
+            arch=${t%%/*}; prog=${t##*/}
+            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath -o "$o/$prog-$arch" "./cmd/$prog"
+          done
+          go run ./tools/licenses -out "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md" "$o"/*
+          if ! diff -q --strip-trailing-cr THIRD_PARTY_LICENSES.md "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md" > /dev/null; then
+            diff -u --strip-trailing-cr THIRD_PARTY_LICENSES.md "$RUNNER_TEMP/THIRD_PARTY_LICENSES.md" | head -n 200 || true
+            echo "::error file=THIRD_PARTY_LICENSES.md::not up to date: run tools/licenses (see tools/release/build.sh) and commit it"
+            exit 1
+          fi

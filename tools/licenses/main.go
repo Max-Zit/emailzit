@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"debug/buildinfo"
+	_ "embed"
 	"flag"
 	"fmt"
 	"os"
@@ -17,32 +18,6 @@ import (
 	"sort"
 	"strings"
 )
-
-// kinds maps a phrase of the license text to its name; all are compatible
-// with the AGPL-3.0.
-var kinds = []struct{ phrase, name string }{
-	{"Apache License", "Apache-2.0"},
-	{"Mozilla Public License", "MPL-2.0"},
-	{"Redistribution and use in source and binary forms", "BSD"},
-	{"Permission is hereby granted, free of charge", "MIT"},
-	{"Permission to use, copy, modify, and", "ISC"},
-	{"public domain", "Public domain"},
-}
-
-func detect(text string) string {
-	for _, k := range kinds {
-		if strings.Contains(text, k.phrase) {
-			if k.name == "BSD" && strings.Contains(text, "Neither the name") {
-				return "BSD-3-Clause"
-			}
-			if k.name == "BSD" {
-				return "BSD-2-Clause"
-			}
-			return k.name
-		}
-	}
-	return ""
-}
 
 // licenseText finds the license file of a module directory.
 func licenseText(dir string) (string, error) {
@@ -148,7 +123,7 @@ func main() {
 	for _, p := range paths {
 		dir := filepath.Join(cache, escapePath(p)+"@"+mods[p])
 		text, err := licenseText(dir)
-		kind := detect(text)
+		kind := classify(text)
 		if err != nil || kind == "" {
 			fmt.Fprintf(os.Stderr, "%s %s: license not recognized (%v); check it by hand\n", p, mods[p], err)
 			failed = true
@@ -159,7 +134,7 @@ func main() {
 	}
 	b.WriteString("\nOther components:\n\n")
 	b.WriteString("- PostgreSQL (PostgreSQL License) is the database; with the development option `--dev-embedded-db` the server downloads PostgreSQL binaries (Zonky embedded-postgres-binaries, Apache-2.0) and runs them.\n")
-	b.WriteString("- Some icons of the console are based on Feather Icons (MIT License, see below).\n\n")
+	b.WriteString("- Many icons of the console are drawn after Lucide (ISC), some of which come from Feather (MIT); see \"Icons\" below.\n\n")
 	goroot := goEnv("GOROOT")
 	if t, err := os.ReadFile(filepath.Join(goroot, "LICENSE")); err == nil { // #nosec G304 -- Go installation
 		b.WriteString("## Go standard library and runtime\n\n```\n" + strings.TrimSpace(string(t)) + "\n```\n\n")
@@ -170,7 +145,13 @@ func main() {
 			fmt.Fprintf(&b, "NOTICE of %s:\n\n```\n%s\n```\n\n", e.path, e.notice)
 		}
 	}
-	b.WriteString("## Feather Icons (MIT)\n\n```\n" + featherLicense + "\n```\n")
+	nested, err := nestedSection(mods)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	b.WriteString(nested)
+	b.WriteString("## Icons: Lucide (ISC) and Feather (MIT)\n\n```\n" + strings.TrimSpace(iconLicenses) + "\n```\n")
 	if err := os.WriteFile(*out, b.Bytes(), 0o644); err != nil { // #nosec G306 -- a public document
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -181,26 +162,8 @@ func main() {
 	}
 }
 
-// featherLicense is the license of Feather Icons (github.com/feathericons/feather),
-// on which some icons of the console are based.
-const featherLicense = `The MIT License (MIT)
-
-Copyright (c) 2013-2017 Cole Bemis
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.`
+// iconLicenses is the license of the Lucide icons (with the Feather part),
+// which the console's icons are drawn after.
+//
+//go:embed notices/lucide.txt
+var iconLicenses string

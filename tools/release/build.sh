@@ -14,9 +14,19 @@ for arch in amd64 arm64; do
   GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$V" -o "dist/emailzit-server-$V-linux-$arch" ./cmd/emailzit-server
   GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o "dist/emailzit-sendmail-$V-linux-$arch" ./cmd/emailzit-sendmail
 done
-# Licenses of everything linked into the program (fails on an unknown license).
-go run ./tools/licenses -out THIRD_PARTY_LICENSES.md "dist/emailzit-server-$V-linux-amd64"
+# Licenses of everything linked into the programs (fails on an unknown
+# license). All four programs, so a library only one of them uses is
+# listed as well.
+go run ./tools/licenses -out THIRD_PARTY_LICENSES.md \
+  "dist/emailzit-server-$V-linux-amd64" "dist/emailzit-server-$V-linux-arm64" \
+  "dist/emailzit-sendmail-$V-linux-amd64" "dist/emailzit-sendmail-$V-linux-arm64"
 cp THIRD_PARTY_LICENSES.md "dist/THIRD_PARTY_LICENSES-$V.md"
+# The packages carry this file: it has to be the one the programs were
+# built with, so a changed list is committed first and the build run again.
+if ! git diff --quiet --ignore-cr-at-eol -- THIRD_PARTY_LICENSES.md; then
+  echo "THIRD_PARTY_LICENSES.md changed (new or updated libraries): commit it, then build again" >&2
+  exit 1
+fi
 
 NFPM="go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.43.0"
 export VERSION=$V

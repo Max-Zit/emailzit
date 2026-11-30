@@ -11,7 +11,7 @@ Its complete source code, for every release, is at
 
     https://github.com/Max-Zit/emailzit   (tag v<version>)
 
-The licenses of the libraries and fonts built into EmailZit are listed in
+The licenses of the libraries built into EmailZit are listed in
 THIRD_PARTY_LICENSES.md in that repository (and in
 /usr/share/doc/emailzit-server/ on the appliance).
 

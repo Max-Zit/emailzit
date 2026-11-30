@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "Bu sunucunun SSH'si işletim sistemince yönetilir; burada yalnızca EmailZit appliance'ında değiştirilebilir.",
   "SSH server on": "SSH sunucusu açık",
   "Save": "Kaydet",
+  "Save password": "Parolayı kaydet",
   "Save route": "Rotayı kaydet",
   "Save the SFTP server first.": "Önce SFTP sunucusunu kaydedin.",
   "Saved.": "Kaydedildi.",

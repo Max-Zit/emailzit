@@ -16,7 +16,7 @@
     {{if not .Data.First}}<label>{{.T "Current password"}}<input type="password" name="current" required autocomplete="current-password"></label>{{end}}
     <label>{{.T "New password"}}<input type="password" name="password" required minlength="12" autocomplete="new-password"><small>{{.T "At least 12 characters. A passphrase of several words is best."}}</small></label>
     <label>{{.T "Repeat the password"}}<input type="password" name="password2" required minlength="12" autocomplete="new-password"></label>
-    <div><button class="primary">{{.T "Change password"}}</button></div>
+    <div><button class="primary">{{if .Data.First}}{{.T "Save password"}}{{else}}{{.T "Change password"}}{{end}}</button></div>
   </form>
 </section>
 {{if not .User.MustChangePassword}}

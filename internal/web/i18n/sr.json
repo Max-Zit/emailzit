@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "SSH ovog servera podešava njegov operativni sistem; ovde se menja samo na EmailZit appliance-u.",
   "SSH server on": "SSH server uključen",
   "Save": "Sačuvaj",
+  "Save password": "Sačuvaj lozinku",
   "Save route": "Sačuvaj rutu",
   "Save the SFTP server first.": "Prvo sačuvajte SFTP server.",
   "Saved.": "Sačuvano.",

@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "SSH van deze server wordt door het besturingssysteem beheerd; hier alleen te wijzigen op de EmailZit-appliance.",
   "SSH server on": "SSH-server aan",
   "Save": "Opslaan",
+  "Save password": "Wachtwoord opslaan",
   "Save route": "Route opslaan",
   "Save the SFTP server first.": "Sla eerst de SFTP-server op.",
   "Saved.": "Opgeslagen.",

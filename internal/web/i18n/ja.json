@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "このサーバーの SSH は OS が管理しています。ここで変更できるのは EmailZit アプライアンスのみです。",
   "SSH server on": "SSH サーバーを有効にする",
   "Save": "保存",
+  "Save password": "パスワードを保存",
   "Save route": "ルートを保存",
   "Save the SFTP server first.": "先に SFTP サーバーを保存してください。",
   "Saved.": "保存しました。",

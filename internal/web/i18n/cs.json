@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "SSH tohoto serveru spravuje jeho operační systém; zde jej lze měnit jen na appliance EmailZit.",
   "SSH server on": "SSH server zapnut",
   "Save": "Uložit",
+  "Save password": "Uložit heslo",
   "Save route": "Uložit trasu",
   "Save the SFTP server first.": "Nejprve uložte server SFTP.",
   "Saved.": "Uloženo.",

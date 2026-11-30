@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "O SSH deste servidor é gerido pelo sistema operativo; aqui só se altera no appliance EmailZit.",
   "SSH server on": "Servidor SSH ligado",
   "Save": "Salvar",
+  "Save password": "Salvar senha",
   "Save route": "Guardar rota",
   "Save the SFTP server first.": "Guarde primeiro o servidor SFTP.",
   "Saved.": "Guardado.",

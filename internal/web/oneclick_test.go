@@ -95,6 +95,9 @@ func TestOneClickSignIn(t *testing.T) {
 	if !strings.Contains(page, "You came in with one click") || strings.Contains(page, `name="current"`) {
 		t.Fatal("My account asks a one-click customer for a current password")
 	}
+	if !strings.Contains(page, ">Save password</button>") || strings.Contains(page, ">Change password</button>") {
+		t.Fatal("the button of the first password still says Change password")
+	}
 	// the customer chooses a password without the current one
 	const pw = "my own chosen passphrase"
 	if loc := post(t, cl, srv.URL, "/account/password", url.Values{"password": {pw}, "password2": {pw}}); loc != "/account" {

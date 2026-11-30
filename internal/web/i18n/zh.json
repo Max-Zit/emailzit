@@ -629,6 +629,7 @@
   "SSH of this server is managed by its operating system; it can be changed here only on the EmailZit appliance.": "本服务器的 SSH 由其操作系统管理；只有在 EmailZit 虚拟设备上才能在此更改。",
   "SSH server on": "启用 SSH 服务器",
   "Save": "保存",
+  "Save password": "保存密码",
   "Save route": "保存路由",
   "Save the SFTP server first.": "请先保存 SFTP 服务器。",
   "Saved.": "已保存。",

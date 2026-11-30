@@ -201,6 +201,22 @@ type UpdateSettings struct {
 	Hour int  `json:"hour"` // server time, 0–23
 }
 
+// settingUpdateCheck keeps the result of the last release check, so a
+// restart of the server neither forgets it nor reads the source again:
+// the check runs every updateCheckEvery, counted from the last one.
+const settingUpdateCheck = "update_check"
+
+// updateCheck is what is kept between restarts.
+type updateCheck struct {
+	Time time.Time `json:"time"`
+	Err  string    `json:"err,omitempty"`
+	// Manifest and Sig are the release the check found (manifest.json and
+	// its signature). The signature is checked again when it is read back,
+	// so nothing is trusted because it was in the database.
+	Manifest []byte `json:"manifest,omitempty"`
+	Sig      []byte `json:"sig,omitempty"`
+}
+
 // updateState is the last check for a new version.
 type updateState struct {
 	mu      sync.Mutex
@@ -209,6 +225,15 @@ type updateState struct {
 	err     string
 }
 
+// The server reads its release source every updateCheckEvery, counted from
+// the last check (automatic or by hand, also one made before a restart), so
+// restarting it does not read the source more often. updateStartDelay lets
+// the server start first. Variables, so tests can shorten them.
+var (
+	updateCheckEvery = 6 * time.Hour
+	updateStartDelay = time.Minute
+)
+
 func (s *Server) updateSource() string {
 	if v := os.Getenv("EMAILZIT_UPDATE_SOURCE"); v != "" {
 		return v
@@ -216,33 +241,83 @@ func (s *Server) updateSource() string {
 	return update.DefaultSource
 }
 
-// CheckUpdate looks for a newer signed release.
+// CheckUpdate looks for a newer signed release and remembers the result,
+// in memory and in the database.
 func (s *Server) CheckUpdate(ctx context.Context) {
-	m, _, _, err := update.Fetch(ctx, &http.Client{Timeout: 30 * time.Second}, s.updateSource(), "")
+	m, raw, sig, err := update.Fetch(ctx, &http.Client{Timeout: 30 * time.Second}, s.updateSource(), "")
+	now := s.now()
 	s.upd.mu.Lock()
-	defer s.upd.mu.Unlock()
-	s.upd.checked = s.now()
+	s.upd.checked = now
 	if err != nil {
 		s.upd.err = err.Error()
-		return
+	} else {
+		s.upd.err, s.upd.latest = "", m
 	}
-	s.upd.err, s.upd.latest = "", m
+	s.upd.mu.Unlock()
+	c := updateCheck{Time: now}
+	if err != nil {
+		c.Err = err.Error()
+	} else {
+		c.Manifest, c.Sig = raw, sig
+	}
+	if err := s.store.SetSetting(ctx, settingUpdateCheck, c); err != nil {
+		s.log.Warn("update check", "err", err)
+	}
 }
 
-// RunUpdates checks for new versions every six hours and installs them in
-// the chosen hour when automatic updates are on.
-func (s *Server) RunUpdates(ctx context.Context) {
-	t := time.NewTicker(6 * time.Hour)
+// loadUpdateCheck takes the last check back from the database at start.
+// The manifest is verified again: a row in the database proves nothing.
+func (s *Server) loadUpdateCheck(ctx context.Context) {
+	var c updateCheck
+	if err := s.store.GetSetting(ctx, settingUpdateCheck, &c); err != nil || c.Time.IsZero() {
+		return
+	}
+	s.upd.mu.Lock()
+	defer s.upd.mu.Unlock()
+	s.upd.checked, s.upd.err = c.Time, c.Err
+	if len(c.Manifest) == 0 {
+		return
+	}
+	if m, err := update.Verify(c.Manifest, c.Sig, update.TrustedKeys); err == nil {
+		s.upd.latest = m
+	}
+}
+
+// updateCheckWait is how long after now the next check is due (zero or
+// less: due now). A last check in the future (somebody set the clock back)
+// counts as one made now, so the wait is never longer than every.
+func updateCheckWait(last, now time.Time, every time.Duration) time.Duration {
+	if last.After(now) {
+		last = now
+	}
+	return last.Add(every).Sub(now)
+}
+
+// sleepCtx waits for d; false when ctx ended first.
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
 	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+// RunUpdates checks for new versions every updateCheckEvery, counted from
+// the last check, and installs them in the chosen hour when automatic
+// updates are on. A restart within those six hours reads no source.
+func (s *Server) RunUpdates(ctx context.Context) {
+	s.loadUpdateCheck(ctx)
+	start, every := updateStartDelay, updateCheckEvery
+	go s.releaseCheckLoop(ctx, start, every)
 	hourly := time.NewTicker(time.Hour)
 	defer hourly.Stop()
-	s.CheckUpdate(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			s.CheckUpdate(ctx)
 		case <-hourly.C:
 			var u UpdateSettings
 			_ = s.store.GetSetting(ctx, settingUpdates, &u)
@@ -421,4 +496,28 @@ func (s *Server) handleSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "settings.ssh", "settings", "SSH of the server: %s", state)
 	s.redirect(w, r, back, "The SSH setting is being applied; reload the page in a few seconds.")
+}
+
+// releaseCheckLoop reads the release source whenever the last check is
+// every old. At the start that happens at once (after the start delay)
+// only when the check before the restart is already that old; otherwise it
+// waits for the rest of the time, so restarts add no checks. A check by
+// hand moves the next automatic one as well, because it stores its time.
+func (s *Server) releaseCheckLoop(ctx context.Context, start, every time.Duration) {
+	if !sleepCtx(ctx, start) {
+		return
+	}
+	for {
+		s.upd.mu.Lock()
+		last := s.upd.checked
+		s.upd.mu.Unlock()
+		wait := updateCheckWait(last, s.now(), every)
+		if wait <= 0 {
+			s.CheckUpdate(ctx)
+			wait = every
+		}
+		if !sleepCtx(ctx, wait) {
+			return
+		}
+	}
 }

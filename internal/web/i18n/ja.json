@@ -143,6 +143,7 @@
   "Backups are encrypted.": "バックアップは暗号化されます。",
   "Backups are written to the folder backups in the data directory of the server.": "バックアップはサーバーのデータディレクトリ内の backups フォルダーに書き込まれます。",
   "Backups on this server": "このサーバー上のバックアップ",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda は登録済みの DNS サーバーにのみ応答します（barracudacentral.org で無料登録）。未登録のサーバーからは「未確認」のままです。Spamhaus の契約がある場合は、その契約キーも使って確認します。",
   "Base package": "基本パッケージ",
   "Billing ID": "課金 ID",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "課金システム（MaxZit ポータルなど）と HostZit は API で顧客の作成・停止・解約、パッケージの変更、使用量の取得、顧客パネルを開く操作を行います。各トークンには付与した権限だけがあり、アドレスで制限でき、表示は 1 回だけです。",

@@ -143,6 +143,7 @@
   "Backups are encrypted.": "Rezervne kopije su šifrovane.",
   "Backups are written to the folder backups in the data directory of the server.": "Rezervne kopije se upisuju u folder backups u direktorijumu podataka servera.",
   "Backups on this server": "Rezervne kopije na ovom serveru",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda odgovara samo DNS serverima koji su kod nje registrovani (besplatno na barracudacentral.org); sa neregistrovanog servera njen red ostaje „nije provereno“. Uz pretplatu na Spamhaus provera koristi i njen ključ.",
   "Base package": "Osnovni paket",
   "Billing ID": "ID u naplati",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "Sistemi za naplatu (na primer MaxZit portal) i HostZit preko API-ja prave, suspenduju i gase kupce, menjaju pakete, čitaju potrošnju i otvaraju panel za kupce. Svaki token ima samo dozvole koje mu date; može se ograničiti na adrese i prikazuje se samo jednom.",

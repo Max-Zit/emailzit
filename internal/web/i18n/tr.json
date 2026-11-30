@@ -143,6 +143,7 @@
   "Backups are encrypted.": "Yedekler şifrelenir.",
   "Backups are written to the folder backups in the data directory of the server.": "Yedekler, sunucunun veri dizinindeki backups klasörüne yazılır.",
   "Backups on this server": "Bu sunucudaki yedekler",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda yalnızca kendisine kayıtlı DNS sunucularına yanıt verir (barracudacentral.org üzerinden ücretsiz); kayıtlı olmayan bir sunucudan satırı “denetlenmedi” olarak kalır. Spamhaus aboneliği varsa denetim onun anahtarını da kullanır.",
   "Base package": "Temel paket",
   "Billing ID": "Faturalama kimliği",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "Faturalama sistemleri (örneğin MaxZit portalı) ve HostZit API üzerinden müşteri oluşturur, askıya alır ve sonlandırır, paket değiştirir, kullanımı okur ve müşteri panelini açar. Her token yalnızca verdiğiniz izinlere sahiptir; adreslerle sınırlanabilir ve yalnızca bir kez gösterilir.",

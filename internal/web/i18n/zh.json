@@ -143,6 +143,7 @@
   "Backups are encrypted.": "备份已加密。",
   "Backups are written to the folder backups in the data directory of the server.": "备份写入服务器数据目录中的 backups 文件夹。",
   "Backups on this server": "此服务器上的备份",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda 只回应已在其注册的 DNS 服务器（可在 barracudacentral.org 免费注册）；未注册的服务器查询时该行始终显示“未检查”。如果有 Spamhaus 订阅，检查也会使用其密钥。",
   "Base package": "基础套餐",
   "Billing ID": "计费 ID",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "计费系统（例如 MaxZit 门户）和 HostZit 通过 API 创建、暂停和终止客户，更改套餐，读取用量并打开客户面板。每个令牌只拥有您授予的权限；可限制来源地址，且只显示一次。",

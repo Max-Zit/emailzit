@@ -14,6 +14,7 @@
       <td>{{if .Listed}}<span class="badge bad"><i></i>{{$.T "Listed"}}</span>{{else if .Error}}<span class="badge warn"><i></i>{{$.T "Not checked"}}</span>{{else}}<span class="badge ok"><i></i>{{$.T "Not listed"}}</span>{{end}}</td></tr>{{end}}</tbody>
   </table></div>
   <p class="small muted">{{.T "\"Not checked\": the list did not answer, or it refuses queries through public DNS resolvers."}}</p>
+  <p class="small muted">{{.T "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well."}}</p>
   {{end}}
   {{else}}<p class="muted">{{.T "This server has no public IPv4 address (it is behind NAT); blacklists list the public address of the router or provider."}}</p>{{end}}
 </section>

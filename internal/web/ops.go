@@ -143,8 +143,28 @@ func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 
 // ---- blacklist check
 
-// Blacklists checked for the server's addresses.
+// Blacklists checked for the server's addresses. This asks about THIS
+// server, a few queries a day, not about incoming mail: the lists are
+// asked even when the filter at port 25 does not use them, because being
+// listed is what the administrator has to know first. Barracuda answers
+// only resolvers registered with them (free, barracudacentral.org); an
+// unregistered one shows up as "not checked", not as "listed".
 var Blacklists = []string{"zen.spamhaus.org", "b.barracudacentral.org", "bl.spamcop.net", "psbl.surriel.com"}
+
+// blacklists are the lists to ask, with the Spamhaus subscription key put
+// in when the operator has one (their terms ask for that).
+func blacklists(dqs string) []string {
+	out := append([]string(nil), Blacklists...)
+	if dqs == "" {
+		return out
+	}
+	for i, l := range out {
+		if l == "zen.spamhaus.org" {
+			out[i] = dqs + ".zen.dq.spamhaus.net"
+		}
+	}
+	return out
+}
 
 // ListResult is the state of one address on one list.
 type ListResult struct {
@@ -171,7 +191,7 @@ func publicAddrs() []netip.Addr {
 	return out
 }
 
-func checkBlacklists(ctx context.Context, ips []netip.Addr) []ListResult {
+func checkBlacklists(ctx context.Context, ips []netip.Addr, lists []string) []ListResult {
 	res0 := blocklistResolver()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -179,7 +199,7 @@ func checkBlacklists(ctx context.Context, ips []netip.Addr) []ListResult {
 	for _, ip := range ips {
 		b := ip.As4()
 		rev := fmt.Sprintf("%d.%d.%d.%d", b[3], b[2], b[1], b[0])
-		for _, l := range Blacklists {
+		for _, l := range lists {
 			res := ListResult{IP: ip.String(), List: l}
 			addrs, err := res0.LookupHost(ctx, rev+"."+l)
 			switch {
@@ -220,7 +240,7 @@ func (s *Server) handleBlacklists(w http.ResponseWriter, r *http.Request) {
 		d.IPs = append(d.IPs, ip.String())
 	}
 	if r.Method == http.MethodPost {
-		d.Results, d.Checked = checkBlacklists(r.Context(), ips), true
+		d.Results, d.Checked = checkBlacklists(r.Context(), ips, blacklists(s.MailConfig(r.Context()).SpamhausDQS)), true
 	}
 	s.render(w, r, http.StatusOK, "blacklists", &Page{Title: "Blacklists", Nav: "queue", Data: d})
 }

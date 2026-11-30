@@ -195,7 +195,7 @@ func (s *Server) blocklistNotice(ctx context.Context) {
 		return
 	}
 	var listed []string
-	for _, r := range checkBlacklists(ctx, ips) {
+	for _, r := range checkBlacklists(ctx, ips, blacklists(s.MailConfig(ctx).SpamhausDQS)) {
 		if r.Listed {
 			listed = append(listed, r.IP+" on "+r.List)
 		}
@@ -305,7 +305,7 @@ func (s *Server) reportText(ctx context.Context, since time.Time) (string, error
 	}
 	if ips := s.sendingAddrs(ctx); len(ips) > 0 {
 		b.WriteString("Block lists:\n\n")
-		for _, r := range checkBlacklists(ctx, ips) {
+		for _, r := range checkBlacklists(ctx, ips, blacklists(s.MailConfig(ctx).SpamhausDQS)) {
 			state := "not listed"
 			switch {
 			case r.Listed:

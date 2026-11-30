@@ -143,6 +143,7 @@
   "Backups are encrypted.": "I backup sono cifrati.",
   "Backups are written to the folder backups in the data directory of the server.": "I backup vengono scritti nella cartella backups della directory dati del server.",
   "Backups on this server": "Backup su questo server",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda risponde solo ai server DNS registrati presso di lei (gratis su barracudacentral.org); da un server non registrato la sua riga resta «non controllato». Con un abbonamento Spamhaus il controllo usa anche la sua chiave.",
   "Base package": "Pacchetto base",
   "Billing ID": "ID di fatturazione",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "I sistemi di fatturazione (per esempio il portale MaxZit) e HostZit creano, sospendono e disdicono clienti, cambiano pacchetti, leggono i consumi e aprono il pannello clienti tramite l'API. Ogni token ha solo i permessi che gli date; può essere limitato a indirizzi e viene mostrato una sola volta.",

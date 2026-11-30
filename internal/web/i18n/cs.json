@@ -143,6 +143,7 @@
   "Backups are encrypted.": "Zálohy jsou šifrované.",
   "Backups are written to the folder backups in the data directory of the server.": "Zálohy se zapisují do složky backups v datovém adresáři serveru.",
   "Backups on this server": "Zálohy na tomto serveru",
+  "Barracuda answers only DNS servers that are registered with it (free at barracudacentral.org); from an unregistered server its line stays \"not checked\". With a Spamhaus subscription the check uses its key as well.": "Barracuda odpovídá jen DNS serverům, které jsou u ní zaregistrované (zdarma na barracudacentral.org); z neregistrovaného serveru zůstane její řádek „nezkontrolováno“. S předplatným Spamhausu se při kontrole použije i jeho klíč.",
   "Base package": "Základní balíček",
   "Billing ID": "ID ve fakturaci",
   "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once.": "Fakturační systémy (například portál MaxZit) a HostZit přes API zakládají, pozastavují a ukončují zákazníky, mění balíčky, čtou spotřebu a otevírají zákaznický panel. Každý token má jen oprávnění, která mu dáte; lze ho omezit na adresy a zobrazí se jen jednou.",

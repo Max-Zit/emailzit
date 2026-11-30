@@ -30,4 +30,15 @@ The main branch is protected: changes reach it only when the build, the tests, t
 - the running server: an authenticated OWASP ZAP scan of the panels, testssl.sh on the panel (8444) and every mail port (25 and 587 with STARTTLS, 465, 993, 995, and 2587 when the relay for a linked HostZit is open), an OpenVAS scan of all ports when the network-facing parts change, and end-to-end tests with Outlook, Thunderbird and phones (Autodiscover, autoconfig, IMAP, SMTP), with HostZit and with mail from websites;
 - the appliance image: Trivy over its operating-system packages, a Lynis hardening audit, testssl.sh and Nuclei.
 
+**A small follow-up on a candidate that already passed the whole list** does
+not run all of it again. Always: go vet, the tests, gofmt, staticcheck and
+gosec for Linux and Windows, govulncheck, the race detector and the fuzzing
+in CI, Gitleaks, a rebuild of the appliance images (a release ships them),
+the install and upgrade path, and a functional test of exactly what changed.
+Left out, but only when the change cannot touch them: the authenticated ZAP
+scan, the scan of the appliance image, and Semgrep and Trivy over the source.
+The whole list stays obligatory for anything that touches the HTTP surface,
+roles or sign-in, the templates, `go.mod`, the packaging or the appliance
+base, and for every bigger release.
+
 Findings are fixed before the release or listed in its notes.

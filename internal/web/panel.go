@@ -152,10 +152,10 @@ func (m *MailSettings) Validate() error {
 	m.SpamhausDQS = strings.TrimSpace(strings.ToLower(m.SpamhausDQS))
 	if m.SpamhausDQS != "" {
 		if m.SpamhausOff {
-			return errors.New("Either a Spamhaus subscription or no Spamhaus at all, not both.")
+			return errors.New("either a Spamhaus subscription or no Spamhaus at all, not both")
 		}
 		if !spamhausKeyRE.MatchString(m.SpamhausDQS) {
-			return errors.New("The Spamhaus key is the one from your subscription: 8 to 64 letters and digits.")
+			return errors.New("the Spamhaus key is 8 to 64 letters and digits, as in your subscription")
 		}
 	}
 	if err := m.validateRoutes(); err != nil {

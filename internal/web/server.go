@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -430,8 +431,18 @@ func (s *Server) Handler() http.Handler {
 	for _, p := range []string{"/.well-known/autoconfig/", "/.well-known/mta-sts.txt", "/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/"} {
 		top.Handle(p, auto)
 	}
+	top.HandleFunc("GET /robots.txt", robotsTxt)
 	top.Handle("/", s.csrf(s.loadMailSession(s.loadSession(mux))))
 	return s.secure(s.aclCheck(s.MgmtACL, top))
+}
+
+// robotsTxt keeps the panel, the webmail and the sign-in pages out of search
+// engines. /.well-known stays allowed: the MTA-STS policy lives there and
+// outside checkers read it; a crawler finding it changes nothing.
+func robotsTxt(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=3600")
+	_, _ = io.WriteString(w, "User-agent: *\nAllow: /.well-known/\nDisallow: /\n")
 }
 
 func cacheStatic(next http.Handler) http.Handler {
@@ -455,6 +466,10 @@ func (s *Server) secure(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Cross-Origin-Embedder-Policy", "require-corp") // everything the console loads is its own
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+		// Nothing of this server belongs in a search engine: the panel, the
+		// webmail and every sign-in page are the users' doors, not pages to
+		// find. Mail programs and MTA-STS checkers ignore the header.
+		h.Set("X-Robots-Tag", "noindex, nofollow")
 		if r.TLS != nil {
 			h.Set("Strict-Transport-Security", "max-age=31536000")
 		}

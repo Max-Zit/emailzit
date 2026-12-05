@@ -17,6 +17,7 @@ func (s *Server) PublicHandler(panelPort string) http.Handler {
 	for _, p := range []string{"/.well-known/autoconfig/", "/.well-known/mta-sts.txt", "/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/"} {
 		top.Handle(p, auto)
 	}
+	top.HandleFunc("GET /robots.txt", robotsTxt)
 	top.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "not found", http.StatusNotFound)

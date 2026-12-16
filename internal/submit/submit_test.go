@@ -45,6 +45,7 @@ func TestPrepare(t *testing.T) {
 		"two From":      "From: x@acme.test\nFrom: y@acme.test\nTo: a@b.test\n\nhi",
 		"bad header":    "From x@acme.test\nTo: a@b.test\n\nhi",
 		"bad To":        "From: x@acme.test\nTo: <<a\n\nhi",
+		"bare CR":       "From: x@acme.test\nX-A: 1\rFrom: ceo@bank.test\nTo: a@b.test\n\nhi",
 		"no From":       "To: a@b.test\n\nhi",
 		"two in From":   "From: x@acme.test, y@acme.test\nTo: a@b.test\n\nhi",
 		"injection":     "From: x@acme.test\nTo: <a@b.test>\n\nhi",

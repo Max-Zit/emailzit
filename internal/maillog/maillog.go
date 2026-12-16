@@ -58,7 +58,7 @@ type sender struct {
 // returns the events it holds (usually none or one).
 func (p *Parser) Line(at time.Time, program, msg string) []Event {
 	if strings.HasPrefix(msg, "NOQUEUE: reject:") {
-		if m := rejectRE.FindStringSubmatch(msg); m != nil {
+		if m := rejectRE.FindStringSubmatch(msg); m != nil && !ambiguous(msg) {
 			return []Event{{At: at, Sender: addr(m[2]), Recipient: addr(m[3]), Status: Rejected, Info: clip(m[1]), Outbound: submission(program)}}
 		}
 		return nil
@@ -77,7 +77,7 @@ func (p *Parser) Line(at time.Time, program, msg string) []Event {
 		p.markOutbound(qid, at)
 	case strings.HasPrefix(rest, "milter-reject:"):
 		// logged by cleanup, which runs the milters for smtpd
-		if r := milterRE.FindStringSubmatch(rest); r != nil {
+		if r := milterRE.FindStringSubmatch(rest); r != nil && !ambiguous(rest) {
 			return []Event{{At: at, QueueID: qid, Sender: addr(r[2]), Recipient: addr(r[3]), Status: Rejected, Info: clip(r[1]), Outbound: submission(program) || p.outbound(qid)}}
 		}
 	case strings.HasPrefix(rest, "to=<"):
@@ -184,4 +184,14 @@ func (p *Parser) outbound(qid string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.senders[qid].out
+}
+
+// ambiguous is true when a reject line holds "; from=<" more than once.
+// The reply text before it quotes the client's addresses and the HELO
+// after it is the client's too, so a crafted address such as
+// <"x; from=<victim@here> to=<y>"@z> could otherwise make the log name
+// another sender, and refused spam counts towards the automatic block of
+// that sender. Postfix writes the real one exactly once.
+func ambiguous(line string) bool {
+	return strings.Count(line, "; from=<") != 1
 }

@@ -77,6 +77,12 @@ func prepare(req Request, raw []byte, hostname string, now time.Time) (*prepared
 	if !ok {
 		head, body = raw, nil
 	}
+	// A bare CR is no line end here, but some mail programs take it for
+	// one: "X-A: 1\rFrom: x" would pass the one-From check below and show
+	// another From there.
+	if bytes.IndexByte(head, '\r') >= 0 {
+		return nil, refuse("the message header holds a bare CR")
+	}
 	var fields []field
 	for _, line := range strings.SplitAfter(string(head), "\n") {
 		if line == "" {

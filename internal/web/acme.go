@@ -447,7 +447,7 @@ func (s *Server) handleACMEFetch(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "settings.acme", "settings", "certificate asked for now")
 	go func() {
-		if _, err := s.acmeOnce(context.Background(), true); err != nil {
+		if _, err := s.acmeOnce(context.WithoutCancel(r.Context()), true); err != nil {
 			s.log.Warn("automatic certificate", "err", err)
 		}
 	}()

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // With HostZit on the same server its nginx owns the ports 80 and 443 and
@@ -125,9 +126,19 @@ func lockNginx() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		_ = lf.Close()
-		return nil, err
+	// at most a minute: a HostZit that hangs inside its lock must not stop
+	// the mail helper for good (HostZit waits the same way for us)
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK || time.Now().After(deadline) {
+			_ = lf.Close()
+			return nil, fmt.Errorf("the nginx lock shared with HostZit: %w", err)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 	return func() {
 		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)

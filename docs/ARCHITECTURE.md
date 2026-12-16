@@ -138,11 +138,20 @@ autoconfig/autodiscover + SRV records (RFC 6186/8314).
 - **On its own:** "Email deliverability" page shows the records to set at
   the customer's DNS provider and checks them (DNS lookups with own
   resolver, status per record, like cPanel but with DKIM/MTA-STS/TLS-RPT).
-- Certificates: today only an uploaded certificate (*Settings → Certificate*,
-  used by Postfix and Dovecot). Planned, not done yet: own ACME client
-  (golang.org/x/crypto/acme) for the server host name and per domain
-  `mail.`, `autoconfig.`, `mta-sts.` (SNI in Postfix and Dovecot); HTTP-01,
-  DNS-01 through HostZit when available.
+- Certificates (*Settings → Certificate*, used by Postfix, Dovecot and the
+  public port 443): pasted, or since 0.14 our own ACME client
+  (`internal/acmecert`, golang.org/x/crypto/acme, Let's Encrypt by default,
+  staging or another directory selectable). One certificate with the mail
+  host and `autoconfig.`, `autodiscover.`, `mta-sts.` of every verified
+  domain (names that do not resolve to this server are left out with the
+  reason; cap 100). HTTP-01 answered from memory by the panel: on port 80
+  directly, or through HostZit's nginx (EmailZit's drop-in proxies
+  `/.well-known/acme-challenge/` for its names to the panel). The panel runs
+  the protocol unprivileged; the root helper installs the result through the
+  existing `cert` action. Renewal 30 days before the end, back-off 1 h … 24 h,
+  the account key sealed in the settings (comes back with the panel backup).
+  Still open: DNS-01 through HostZit (wildcards, names not pointing here yet),
+  per-domain certificates with SNI.
 - DMARC aggregate reports received and shown per domain (later).
 
 ## 6. Webmail (built: our own, since 0.6)

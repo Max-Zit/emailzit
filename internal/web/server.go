@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/acmecert"
 	"github.com/max-zit/emailzit/internal/netacl"
 	"github.com/max-zit/emailzit/internal/store"
 )
@@ -73,6 +74,10 @@ type Server struct {
 	upd        updateState
 	apiRate    apiRate
 	backups    backupRunner
+	// acme runs the automatic certificate (Let's Encrypt)
+	acme acmeState
+	// PublicWeb is the -public-web mode ("auto" or "off"): who answers on port 80.
+	PublicWeb string
 	// routes lists the protected routes and who may use them (the role test)
 	routes    []routeInfo
 	apiRoutes []routeInfo // API routes and the scope each needs
@@ -384,6 +389,8 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /settings/routes/delete", s.fourEyes("settings.route", s.handleRouteDelete))
 	admin("GET /settings/certificate", s.handleCertificate)
 	admin("POST /settings/certificate", s.handleCertificateSave)
+	admin("POST /settings/certificate/acme", s.handleACMESave)
+	admin("POST /settings/certificate/acme/fetch", s.handleACMEFetch)
 	admin("GET /settings/backup", s.handleBackupSettings)
 	admin("POST /settings/backup", s.handleBackupSave)
 	admin("POST /settings/backup/run", s.handleBackupRun)
@@ -431,6 +438,8 @@ func (s *Server) Handler() http.Handler {
 	for _, p := range []string{"/.well-known/autoconfig/", "/.well-known/mta-sts.txt", "/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/"} {
 		top.Handle(p, auto)
 	}
+	// the certificate authority asks here through HostZit's nginx
+	top.Handle(acmecert.ChallengePrefix, s.acmeChallenge())
 	top.HandleFunc("GET /robots.txt", robotsTxt)
 	top.Handle("/", s.csrf(s.loadMailSession(s.loadSession(mux))))
 	return s.secure(s.aclCheck(s.MgmtACL, top))

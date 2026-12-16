@@ -7,16 +7,57 @@
 <section class="panel">
   <h2>{{template "icon" "lock"}}{{.T "Certificate"}}</h2>
   <p class="muted">{{.T "Mail programs connect to IMAP, POP3 and SMTP with TLS. A certificate that mail programs trust must contain the server's host name."}}</p>
-  {{with .Data}}{{if .Missing}}<p class="muted">{{$.T "No certificate is installed yet."}}</p>{{else}}
+  {{with .Data.Cert}}{{if .Missing}}<p class="muted">{{$.T "No certificate is installed yet."}}</p>{{else}}
   <dl class="facts">
     <dt>{{$.T "Names"}}</dt><dd class="mono small">{{if .Names}}{{join .Names ", "}}{{else}}{{.Subject}}{{end}}</dd>
     <dt>{{$.T "Issuer"}}</dt><dd>{{.Issuer}}{{if .SelfSign}} <span class="badge warn">{{$.T "self-signed: mail programs warn"}}</span>{{end}}</dd>
     <dt>{{$.T "Valid until"}}</dt><dd>{{$.Time .NotAfter}} {{if lt .Days 15}}<span class="badge bad">{{$.T "%d days left" .Days}}</span>{{else}}<span class="muted">· {{$.T "%d days left" .Days}}</span>{{end}}</dd>
   </dl>{{end}}{{end}}
 </section>
+{{with .Data.ACME}}
+<form method="post" action="/settings/certificate/acme" class="stack wide" id="acme">
+  <section class="panel">
+    <h2>{{$.T "Automatic certificate (Let's Encrypt)"}}</h2>
+    <p class="muted">{{$.T "EmailZit asks Let's Encrypt for a certificate with the mail host and the autoconfig, autodiscover and mta-sts names of every verified domain, installs it for Postfix and Dovecot and renews it 30 days before it ends. The names have to point at this server; port 80 has to be reachable from the internet."}}</p>
+    {{if .Holder}}<div class="flash err" role="status"><span>{{$.T "Port 80 is held by %s: EmailZit cannot answer the certificate authority there. Paste a certificate below instead." .Holder}}</span></div>
+    {{else if .ViaNginx}}<p class="muted small">{{$.T "HostZit's nginx holds the ports 80 and 443 on this server; it passes the certificate authority's questions for the mail names on to EmailZit."}}</p>{{end}}
+    <label class="check"><input type="checkbox" name="on" value="on" {{if .On}}checked{{end}}>{{$.T "Get the certificate automatically"}}</label>
+    <label>{{$.T "E-mail address for the certificate authority (expiry warnings; optional)"}}<input type="email" name="email" value="{{.Email}}" autocomplete="email" spellcheck="false"></label>
+    <label>{{$.T "Certificate authority"}}<select name="directory">
+      <option value="production" {{if eq .Directory ""}}selected{{end}}>Let's Encrypt</option>
+      <option value="staging" {{if eq .Directory "staging"}}selected{{end}}>{{$.T "Let's Encrypt staging (tests only: mail programs do not trust it)"}}</option>
+      <option value="custom" {{if .CustomURL}}selected{{end}}>{{$.T "Another ACME authority"}}</option>
+    </select></label>
+    <label>{{$.T "ACME directory address (only for another authority)"}}<input type="url" name="custom_url" value="{{.CustomURL}}" placeholder="https://" spellcheck="false"></label>
+    <label class="check"><input type="checkbox" name="agreed" value="on" {{if .Agreed}}checked{{end}}>{{if .Terms}}{{$.T "I agree to the terms of the certificate authority"}} (<a href="{{.Terms}}" target="_blank" rel="noopener noreferrer">{{$.T "terms"}}</a>){{else}}{{$.T "I agree to the terms of the certificate authority"}}{{end}}</label>
+    <div class="row"><button class="primary">{{$.T "Save"}}</button></div>
+  </section>
+</form>
+{{if .On}}
+<section class="panel">
+  <h2>{{$.T "State of the automatic certificate"}}</h2>
+  <dl class="facts">
+    <dt>{{$.T "Certificate authority"}}</dt><dd>{{.CA}}</dd>
+    {{if not .LastOK.IsZero}}<dt>{{$.T "Last certificate"}}</dt><dd>{{$.Time .LastOK}}</dd>{{end}}
+    {{if not .LastTry.IsZero}}<dt>{{$.T "Last try"}}</dt><dd>{{$.Time .LastTry}}{{if .Running}} · {{$.T "running now"}}{{end}}</dd>{{end}}
+    {{if not .NextRenew.IsZero}}<dt>{{$.T "Next renewal"}}</dt><dd>{{$.Time .NextRenew}}</dd>{{end}}
+    {{if .LastErr}}<dt>{{$.T "Last error"}}</dt><dd class="small">{{.LastErr}}</dd>{{end}}
+    {{if .Names}}<dt>{{$.T "Names in the certificate"}}</dt><dd class="mono small">{{join .Names ", "}}</dd>{{end}}
+  </dl>
+  {{if .Skipped}}
+  <h3>{{$.T "Names left out"}}</h3>
+  <table class="list"><thead><tr><th>{{$.T "Name"}}</th><th>{{$.T "Reason"}}</th></tr></thead><tbody>
+  {{range .Skipped}}<tr><td class="mono small">{{.Name}}</td><td class="small">{{$.T .Reason}}</td></tr>{{end}}
+  </tbody></table>
+  {{end}}
+  <form method="post" action="/settings/certificate/acme/fetch" class="row"><button class="ghost">{{$.T "Fetch now"}}</button></form>
+</section>
+{{end}}
+{{end}}
 <form method="post" action="/settings/certificate" class="stack wide">
   <section class="panel">
     <h2>{{.T "Install a certificate"}}</h2>
+    {{if .Data.ACME.On}}<p class="muted small">{{.T "The automatic certificate is on: a pasted certificate is replaced at the next renewal or when the names change."}}</p>{{end}}
     <label>{{.T "Certificate with the chain (PEM)"}}<textarea name="chain" rows="6" spellcheck="false" class="mono" placeholder="-----BEGIN CERTIFICATE-----" required></textarea></label>
     <label>{{.T "Private key (PEM)"}}<textarea name="key" rows="4" spellcheck="false" class="mono" placeholder="-----BEGIN PRIVATE KEY-----" required></textarea><small>{{.T "The key is written only for Postfix and Dovecot (readable by root); it is not stored in the database."}}</small></label>
     <div><button class="primary">{{.T "Install"}}</button></div>

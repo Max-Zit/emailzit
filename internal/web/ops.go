@@ -115,15 +115,25 @@ func readMailCert() certData {
 	return d
 }
 
+// certPage is the certificate page: the installed one and the automatic one.
+type certPage struct {
+	Cert certData
+	ACME acmePage
+}
+
+func (s *Server) certPageData(r *http.Request) certPage {
+	return certPage{Cert: readMailCert(), ACME: s.acmePageData(r.Context())}
+}
+
 func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
-	s.render(w, r, http.StatusOK, "certificate", &Page{Title: "Certificate", Nav: "settings", Data: readMailCert()})
+	s.render(w, r, http.StatusOK, "certificate", &Page{Title: "Certificate", Nav: "settings", Data: s.certPageData(r)})
 }
 
 func (s *Server) handleCertificateSave(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	req := mailhelper.Request{Action: mailhelper.ActionCert, Chain: strings.TrimSpace(r.FormValue("chain")) + "\n", Key: strings.TrimSpace(r.FormValue("key")) + "\n", By: userFrom(r).Username}
 	if err := req.Validate(); err != nil {
-		p := &Page{Title: "Certificate", Nav: "settings", Data: readMailCert()}
+		p := &Page{Title: "Certificate", Nav: "settings", Data: s.certPageData(r)}
 		p.Error = translate(s.lang(r, userFrom(r)), err.Error())
 		s.render(w, r, http.StatusBadRequest, "certificate", p)
 		return

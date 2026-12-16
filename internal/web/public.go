@@ -3,6 +3,8 @@ package web
 import (
 	"net"
 	"net/http"
+
+	"github.com/max-zit/emailzit/internal/acmecert"
 )
 
 // PublicHandler serves what the mail domains' own names need on the
@@ -17,6 +19,7 @@ func (s *Server) PublicHandler(panelPort string) http.Handler {
 	for _, p := range []string{"/.well-known/autoconfig/", "/.well-known/mta-sts.txt", "/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/"} {
 		top.Handle(p, auto)
 	}
+	top.Handle(acmecert.ChallengePrefix, s.acmeChallenge())
 	top.HandleFunc("GET /robots.txt", robotsTxt)
 	top.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

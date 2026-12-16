@@ -29,6 +29,10 @@ func nginxConf(host, panelPort, cert, key string) []byte {
     location ^~ /Autodiscover/ { proxy_pass https://127.0.0.1:` + panelPort + `; include /etc/nginx/zit.d/emailzit/proxy.inc; }
     location / { return 302 https://` + host + `:` + panelPort + `/mail; }
 `
+	// port 80 only: the certificate authority asks for EmailZit's names
+	// here (HTTP-01); the panel answers from memory while an order runs
+	challenge := `    location ^~ /.well-known/acme-challenge/ { proxy_pass https://127.0.0.1:` + panelPort + `; include /etc/nginx/zit.d/emailzit/proxy.inc; }
+`
 	names := `~^(autoconfig|autodiscover|mta-sts)\. ` + host
 	return []byte(`# EmailZit: written by the mail helper; changes are overwritten.
 # Automatic setup of mail programs and the MTA-STS policy for all mail
@@ -37,7 +41,7 @@ server {
     listen 80;
     listen [::]:80;
     server_name ` + names + `;
-` + locations + `}
+` + challenge + locations + `}
 server {
     listen 443 ssl;
     listen [::]:443 ssl;

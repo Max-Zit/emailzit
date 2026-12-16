@@ -189,6 +189,7 @@ func run() error {
 	}
 	srv.Version = version
 	srv.DataDir = *dataDir
+	srv.PublicWeb = *publicWeb
 	if mailHelperInstalled() {
 		srv.Mail = &web.HelperMail{C: &mailhelper.Client{Socket: mailhelper.Socket}}
 	} else {
@@ -290,6 +291,7 @@ func run() error {
 		srv.SystemMail = systemMailer(srv)
 		go srv.RunProtection(ctx)
 		go srv.RunDNSCheck(ctx)
+		go srv.RunACME(ctx)
 	}
 	go func() {
 		t := time.NewTicker(5 * time.Minute)

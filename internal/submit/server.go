@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/sendcount"
 	"github.com/max-zit/emailzit/internal/store"
 )
 
@@ -23,7 +24,8 @@ type Store interface {
 	CustomerSendDomain(ctx context.Context, customerID, domain string) (bool, error)
 	LogSent(ctx context.Context, l *store.SendLimits, rcpts int, ip string) error
 	LogWebRefused(ctx context.Context, uid int, reason string) (int, error)
-	SetWebSendBlocked(ctx context.Context, sc store.Scope, uid int, blocked bool) error
+	// BlockWebSending blocks the account; true = it was not blocked before.
+	BlockWebSending(ctx context.Context, uid int) (bool, error)
 }
 
 // AbuseThreshold is how many refused attempts within an hour block a
@@ -47,6 +49,9 @@ type Server struct {
 	MaxBytes func(ctx context.Context) int64
 	// Blocked is called when a hosting account was blocked automatically.
 	Blocked func(uid int, reason string)
+	// Pending holds the recipients that passed but are not logged yet;
+	// nil = sendcount.Shared.
+	Pending *sendcount.Pending
 }
 
 // Serve accepts connections until the listener closes.
@@ -107,6 +112,11 @@ func (s *Server) handle(ctx context.Context, c net.Conn) (string, error) {
 
 // process checks one message of a hosting account and passes it on.
 func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) (string, error) {
+	pend := s.Pending
+	if pend == nil {
+		pend = sendcount.Shared
+	}
+	mark := pend.Mark() // before the counts are read
 	l, err := s.Store.WebSendLimits(ctx, uid)
 	if errors.Is(err, store.ErrNotFound) {
 		s.Log.Warn("submit: unknown user", "uid", uid)
@@ -135,15 +145,30 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 		sender = req.Sender
 	}
 	n := len(p.rcpts)
-	switch {
-	case n > l.RcptPerMsg:
+	if n > l.RcptPerMsg {
 		return "", s.limit(ctx, l, "recipients per message", refuse("too many recipients (at most %d per message)", l.RcptPerMsg))
-	case l.PerHour >= 0 && l.SentHour+n > l.PerHour:
-		return "", s.limit(ctx, l, "per hour", fmt.Errorf("sending limit reached (%d recipients per hour); try again later", l.PerHour))
-	case l.PerDay >= 0 && l.SentDay+n > l.PerDay:
-		return "", s.limit(ctx, l, "per day", fmt.Errorf("sending limit reached (%d recipients per day); try again later", l.PerDay))
-	case l.CustomerPerHour >= 0 && l.CustomerHour+n > l.CustomerPerHour:
-		return "", s.limit(ctx, l, "customer per hour", errors.New("sending limit of the account reached; try again later"))
+	}
+	// send_log misses what parallel connections let through but have not
+	// logged yet: those recipients are held until this one is logged.
+	h := pend.Hold(sendcount.Web(uid), sendcount.Customer(l.CustomerID))
+	defer h.Release()
+	var over error
+	var reason string
+	if !h.Set(mark, n, func(o map[string]int) bool {
+		web, cu := o[sendcount.Web(uid)], o[sendcount.Customer(l.CustomerID)]
+		switch {
+		case l.PerHour >= 0 && l.SentHour+web+n > l.PerHour:
+			reason, over = "per hour", fmt.Errorf("sending limit reached (%d recipients per hour); try again later", l.PerHour)
+		case l.PerDay >= 0 && l.SentDay+web+n > l.PerDay:
+			reason, over = "per day", fmt.Errorf("sending limit reached (%d recipients per day); try again later", l.PerDay)
+		case l.CustomerPerHour >= 0 && l.CustomerHour+cu+n > l.CustomerPerHour:
+			reason, over = "customer per hour", errors.New("sending limit of the account reached; try again later")
+		default:
+			return true
+		}
+		return false
+	}) {
+		return "", s.limit(ctx, l, reason, over)
 	}
 	id, err := s.inject(ctx, uid, sender, p)
 	if err != nil {
@@ -152,13 +177,18 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 	}
 	if err := s.Store.LogSent(ctx, l, n, ""); err != nil {
 		s.Log.Error("submit: log", "uid", uid, "err", err)
+	} else {
+		h.Logged()
 	}
 	s.Log.Info("submit: queued", "uid", uid, "id", id, "from", sender, "rcpts", n)
 	return id, nil
 }
 
 // limit records a refused attempt and blocks the hosting account when it
-// keeps trying far beyond its limits (a hacked website sending spam).
+// keeps trying far beyond its limits (a hacked website sending spam). The
+// count is ">=": parallel connections can step over the exact number and
+// a failed block is tried again; BlockWebSending says whether this call
+// blocked it, so the notice goes out once.
 func (s *Server) limit(ctx context.Context, l *store.SendLimits, reason string, e error) error {
 	n, err := s.Store.LogWebRefused(ctx, l.WebUID, reason)
 	if err != nil {
@@ -166,8 +196,11 @@ func (s *Server) limit(ctx context.Context, l *store.SendLimits, reason string, 
 		return e
 	}
 	s.Log.Warn("submit: refused", "uid", l.WebUID, "reason", reason, "refused_last_hour", n)
-	if n == AbuseThreshold {
-		if err := s.Store.SetWebSendBlocked(ctx, store.Staff, l.WebUID, true); err == nil && s.Blocked != nil {
+	if n >= AbuseThreshold {
+		switch now, err := s.Store.BlockWebSending(ctx, l.WebUID); {
+		case err != nil:
+			s.Log.Error("submit: block", "uid", l.WebUID, "err", err)
+		case now && s.Blocked != nil:
 			s.Blocked(l.WebUID, fmt.Sprintf("%d sending attempts refused (%s) within an hour", n, reason))
 		}
 	}

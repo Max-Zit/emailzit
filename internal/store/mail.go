@@ -1055,7 +1055,10 @@ func (s *Store) UpdateMailbox(ctx context.Context, sc Scope, id string, u Mailbo
 			return fmt.Errorf("%w: only %d MB of storage are left", ErrLimit, max(int64(base.StorageMB)-sum, 0))
 		}
 	}
+	// lifting a block starts the abuse counts afresh (spam_counted_from),
+	// or the next refused attempt would block the mailbox again at once
 	if _, err := tx.Exec(ctx, `UPDATE mailboxes SET display_name=$2, quota_mb=$3, disabled=$4, send_blocked=$5, send_per_hour=$6, send_per_day=$7,
+			spam_counted_from = CASE WHEN send_blocked AND NOT $5 THEN now() ELSE spam_counted_from END,
 			package_id=$8 WHERE id=$1`, id, strings.TrimSpace(u.DisplayName), u.QuotaMB, u.Disabled, u.SendBlocked, u.SendPerHour, u.SendPerDay,
 		u.PackageID); err != nil {
 		return err

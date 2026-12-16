@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/sendcount"
 	"github.com/max-zit/emailzit/internal/store"
 )
 
@@ -95,6 +96,9 @@ type RelayServer struct {
 	Allows func(ctx context.Context, linkID int64, ip string) bool
 	// Now is the clock (tests).
 	Now func() time.Time
+	// Pending holds the recipients that passed but are not logged yet;
+	// nil = sendcount.Shared.
+	Pending *sendcount.Pending
 }
 
 func (s *RelayServer) now() time.Time {
@@ -149,10 +153,12 @@ type relaySession struct {
 	cust    string
 	unknown bool // the sender's customer is not in EmailZit
 	lim     *store.SendLimits
+	hold    *sendcount.Hold // the recipients taken, until the message is logged
 	rcpts   []string
 }
 
 func (z *relaySession) run() {
+	defer z.reset() // frees what a cut-off transaction held
 	z.ip, _, _ = net.SplitHostPort(z.c.RemoteAddr().String())
 	z.host = z.s.Hostname(z.ctx)
 	if z.host == "" {
@@ -235,6 +241,8 @@ func (z *relaySession) say(code int, text string) error {
 }
 
 func (z *relaySession) reset() {
+	z.hold.Release()
+	z.hold = nil
 	z.from, z.cust, z.unknown, z.lim, z.rcpts = "", "", false, nil, nil
 }
 
@@ -499,30 +507,51 @@ func (z *relaySession) rcpt(arg string) error {
 }
 
 // overLimit checks the package limits for n recipients; code 0 = within
-// the limits.
+// the limits. The counts are read afresh each time, and what parallel
+// sessions let through but have not logged yet is added from the holds;
+// the session's hold is then set to n.
 func (z *relaySession) overLimit(n int) (int, string) {
+	pend := z.s.Pending
+	if pend == nil {
+		pend = sendcount.Shared
+	}
+	domain := strings.ToLower(domainOf(z.from))
+	if z.hold == nil {
+		if z.unknown {
+			z.hold = pend.Hold(sendcount.Domain(domain))
+		} else {
+			z.hold = pend.Hold(sendcount.Customer(z.cust))
+		}
+	}
+	mark := pend.Mark() // before the counts are read
 	if z.unknown {
 		if n > RelayUnknownRcptPerMsg {
 			return 452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", RelayUnknownRcptPerMsg)
 		}
-		sent, err := z.s.Store.RelayDomainHour(z.ctx, strings.ToLower(domainOf(z.from)))
+		sent, err := z.s.Store.RelayDomainHour(z.ctx, domain)
 		if err != nil {
 			z.s.Log.Error("relay: count", "err", err)
 			return 451, "4.3.0 Temporary problem, try again later"
 		}
-		if sent+n > RelayUnknownPerHour {
+		if !z.hold.Set(mark, n, func(o map[string]int) bool { return sent+o[sendcount.Domain(domain)]+n <= RelayUnknownPerHour }) {
 			return 452, fmt.Sprintf("4.7.1 Sending limit of the domain reached (%d recipients per hour); try again later", RelayUnknownPerHour)
 		}
 		return 0, ""
 	}
-	l := z.lim
-	if l == nil {
+	l, err := z.s.Store.RelayLimits(z.ctx, z.cust)
+	if err != nil {
+		z.s.Log.Error("relay: limits", "customer", z.cust, "err", err)
 		return 451, "4.3.0 Temporary problem, try again later"
 	}
-	switch {
-	case l.RcptPerMsg > 0 && n > l.RcptPerMsg:
+	z.lim = l
+	// rcpt_per_msg is at least 1 (the package form and the database say
+	// so); the same "more than" as for mailboxes and websites
+	if n > l.RcptPerMsg {
 		return 452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg)
-	case l.CustomerPerHour >= 0 && l.CustomerHour+n > l.CustomerPerHour:
+	}
+	if !z.hold.Set(mark, n, func(o map[string]int) bool {
+		return l.CustomerPerHour < 0 || l.CustomerHour+o[sendcount.Customer(z.cust)]+n <= l.CustomerPerHour
+	}) {
 		return 452, "4.7.1 Sending limit of the account reached; try again later"
 	}
 	return 0, ""
@@ -587,12 +616,19 @@ func (z *relaySession) send(raw []byte) (int, string) {
 		}
 		return 451, "4.3.0 " + err.Error()
 	}
-	if err := z.s.Store.LogRelaySent(z.ctx, z.cust, len(p.rcpts)); err != nil {
-		z.s.Log.Error("relay: count", "err", err)
+	// send_log counts a known customer, relay_log a domain without one;
+	// once that is written the hold is no longer needed
+	errCount := z.s.Store.LogRelaySent(z.ctx, z.cust, len(p.rcpts))
+	if errCount != nil {
+		z.s.Log.Error("relay: count", "err", errCount)
 	}
-	if err := z.s.Store.LogRelay(z.ctx, store.RelayMail{CustomerID: z.cust, Sender: z.from,
-		Rcpts: len(p.rcpts), QueueID: id, Status: "sent", ClientIP: z.ip}); err != nil {
-		z.s.Log.Error("relay: log", "err", err)
+	errLog := z.s.Store.LogRelay(z.ctx, store.RelayMail{CustomerID: z.cust, Sender: z.from,
+		Rcpts: len(p.rcpts), QueueID: id, Status: "sent", ClientIP: z.ip})
+	if errLog != nil {
+		z.s.Log.Error("relay: log", "err", errLog)
+	}
+	if (z.unknown && errLog == nil) || (!z.unknown && errCount == nil) {
+		z.hold.Logged()
 	}
 	z.s.Log.Info("relay: queued", "id", id, "from", z.from, "rcpts", len(p.rcpts), "ip", z.ip)
 	return 250, "2.0.0 Ok: queued as " + id

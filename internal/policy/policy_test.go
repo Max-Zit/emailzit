@@ -2,11 +2,15 @@ package policy
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/max-zit/emailzit/internal/sendcount"
 	"github.com/max-zit/emailzit/internal/store"
 )
 
@@ -31,7 +35,11 @@ func (f *fakeStore) LogRefused(ctx context.Context, id, r string) (int, error) {
 	f.refused++
 	return f.refused, nil
 }
-func (f *fakeStore) BlockSending(ctx context.Context, id string) error { f.blocked = true; return nil }
+func (f *fakeStore) BlockSending(ctx context.Context, id string) (bool, error) {
+	was := f.blocked
+	f.blocked = true
+	return !was, nil
+}
 
 func req(state, inst string, rc int) map[string]string {
 	m := map[string]string{"request": "smtpd_access_policy", "protocol_state": state, "sasl_username": "Ana@a.test", "instance": inst}
@@ -77,5 +85,84 @@ func TestLimits(t *testing.T) {
 	}
 	if a := s.Decide(ctx, req("RCPT", "i4", 0)); !strings.HasPrefix(a, "REJECT 5.7.1") {
 		t.Fatalf("blocked mailbox: %s", a)
+	}
+}
+
+// lockedStore is fakeStore for parallel sessions.
+type lockedStore struct {
+	mu sync.Mutex
+	f  fakeStore
+}
+
+func (s *lockedStore) SendLimitsFor(ctx context.Context, a string) (*store.SendLimits, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.SendLimitsFor(ctx, a)
+}
+func (s *lockedStore) LogSent(ctx context.Context, l *store.SendLimits, n int, ip string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.LogSent(ctx, l, n, ip)
+}
+func (s *lockedStore) LogRefused(ctx context.Context, id, r string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.LogRefused(ctx, id, r)
+}
+func (s *lockedStore) BlockSending(ctx context.Context, id string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.BlockSending(ctx, id)
+}
+
+// Parallel sessions of one mailbox (a stolen password used from many
+// machines) all see the same send_log: the recipients that passed but are
+// not logged yet count too, so together they stay within the limit.
+func TestParallelSessions(t *testing.T) {
+	ls := &lockedStore{f: fakeStore{l: store.SendLimits{MailboxID: "m", CustomerID: "c", PerHour: 5, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}}}
+	s := &Service{Store: ls, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{}}
+	ctx := context.Background()
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 40; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if s.Decide(ctx, req("RCPT", fmt.Sprint("p", i), 0)) == "DUNNO" {
+				ok.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok.Load() != 5 {
+		t.Fatalf("%d recipients passed in parallel, limit 5", ok.Load())
+	}
+	// the passed ones are logged at DATA; the refused ones never get there
+	for i := 0; i < 40; i++ {
+		s.Decide(ctx, req("DATA", fmt.Sprint("p", i), 0))
+	}
+	if ls.f.sent != 5 {
+		t.Fatalf("logged %d", ls.f.sent)
+	}
+	if a := s.Decide(ctx, req("RCPT", "q", 0)); a == "DUNNO" {
+		t.Fatal("over the limit after logging")
+	}
+}
+
+// The abuse block fires at and above the threshold (parallel sessions
+// step over the exact number) and notifies once.
+func TestBlockAboveThreshold(t *testing.T) {
+	f := &fakeStore{l: store.SendLimits{MailboxID: "m", PerHour: 0, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}, refused: AbuseThreshold + 3}
+	notices := 0
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{},
+		Blocked: func(a, r string) { notices++ }}
+	s.Decide(context.Background(), req("RCPT", "x", 0))
+	if !f.blocked || notices != 1 {
+		t.Fatalf("blocked %v, %d notices", f.blocked, notices)
+	}
+	f.blocked = true // as BlockSending left it; a second refusal does not notify again
+	s.refuse(context.Background(), "ana@a.test", &f.l, "per hour", "x")
+	if notices != 1 {
+		t.Fatalf("%d notices", notices)
 	}
 }

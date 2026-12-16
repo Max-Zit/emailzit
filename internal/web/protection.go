@@ -165,8 +165,11 @@ func (s *Server) BlockSpamSenders(ctx context.Context) {
 		return
 	}
 	for _, x := range list {
-		if err := s.store.BlockSending(ctx, x.MailboxID); err != nil {
-			s.log.Warn("blocking a mailbox", "mailbox", x.Address, "err", err)
+		// false: blocked meanwhile (by the limit check), already told
+		if now, err := s.store.BlockSending(ctx, x.MailboxID); err != nil || !now {
+			if err != nil {
+				s.log.Warn("blocking a mailbox", "mailbox", x.Address, "err", err)
+			}
 			continue
 		}
 		reason := fmt.Sprintf("%d outgoing messages refused as spam or virus within an hour", x.Messages)

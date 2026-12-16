@@ -11,6 +11,7 @@
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPLv3-blue)](LICENSE)
 [![CI](https://github.com/Max-Zit/emailzit/actions/workflows/ci.yml/badge.svg)](https://github.com/Max-Zit/emailzit/actions/workflows/ci.yml)
 [![Security scan](https://github.com/Max-Zit/emailzit/actions/workflows/security.yml/badge.svg)](https://github.com/Max-Zit/emailzit/actions/workflows/security.yml)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18237/badge)](https://www.bestpractices.dev/projects/18237)
 
 **Free, open-source, self-hosted mail hosting** — mailboxes for many domains and customers with a modern admin panel, a panel for every customer and webmail; on its own or together with [HostZit](https://github.com/Max-Zit/hostzit).
 

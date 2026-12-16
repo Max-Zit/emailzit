@@ -234,14 +234,20 @@ type LogFilter struct {
 }
 
 // DeliveryLog lists the newest entries in the scope: a customer sees what
-// was sent from or to its own domains.
+// was sent from or to its own VERIFIED domains. A domain is added before
+// it is proven, and anyone can add any name, so counting unverified ones
+// would let a customer who adds gmail.com read every message the other
+// customers send to gmail. The log has no customer of its own (the
+// outbound mark says how a message left, not whose it was, and would hide
+// the mail between two customers of this server), so the sender's domain
+// stands for what a customer sent and the recipient's for what it got.
 func (s *Store) DeliveryLog(ctx context.Context, sc Scope, f LogFilter) ([]LogEntry, error) {
 	if f.Limit <= 0 || f.Limit > 1000 {
 		f.Limit = 200
 	}
 	rows, err := s.db.Query(ctx, `SELECT at, queue_id, sender, recipient, status, relay, dsn, info FROM mail_log l
-		WHERE ($1 = '' OR split_part(l.recipient, '@', 2) IN (SELECT name FROM domains WHERE customer_id::text = $1)
-		           OR split_part(l.sender, '@', 2) IN (SELECT name FROM domains WHERE customer_id::text = $1))
+		WHERE ($1 = '' OR split_part(l.recipient, '@', 2) IN (SELECT name FROM domains WHERE customer_id::text = $1 AND verified)
+		           OR split_part(l.sender, '@', 2) IN (SELECT name FROM domains WHERE customer_id::text = $1 AND verified))
 		  AND ($2 = '' OR l.recipient LIKE $2 OR l.sender LIKE $2)
 		  AND ($3 = '' OR l.status = $3)
 		ORDER BY l.at DESC, l.id DESC LIMIT $4`, sc.CustomerID, likeQuery(f.Query), f.Status, f.Limit)

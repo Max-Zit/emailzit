@@ -204,6 +204,23 @@ func TestMailViews(t *testing.T) {
 	if count(`SELECT count(*) FROM mta_sender_logins WHERE sender='berta@b.test' AND login='ana@a.test'`) != 0 {
 		t.Fatal("ana may send as berta")
 	}
+	// a send-as alias on a domain the customer only added, not proved,
+	// sends as nobody: anyone can add paypal.test
+	forged, err := f.st.CreateDomain(ctx, Scope{CustomerID: f.a.ID}, "", "paypal.test", false)
+	must(t, err)
+	_, err = f.st.CreateAlias(ctx, Scope{CustomerID: f.a.ID}, forged.ID, "service", []string{"ana@a.test"}, true)
+	must(t, err)
+	if count(`SELECT count(*) FROM mta_sender_logins WHERE sender='service@paypal.test'`) != 0 {
+		t.Fatal("a send-as alias on an unverified domain may send")
+	}
+	// nor on a domain staff disabled
+	_, err = db.Exec(ctx, `UPDATE domains SET disabled=true WHERE id=$1`, f.da.ID)
+	must(t, err)
+	if count(`SELECT count(*) FROM mta_sender_logins WHERE sender='info@a.test'`) != 0 {
+		t.Fatal("a send-as alias on a disabled domain may send")
+	}
+	_, err = db.Exec(ctx, `UPDATE domains SET disabled=false WHERE id=$1`, f.da.ID)
+	must(t, err)
 	must(t, f.st.SetCatchAll(ctx, Staff, f.da.ID, "ana@a.test"))
 	if count(`SELECT count(*) FROM mta_aliases WHERE address='@a.test'`) != 1 || count(`SELECT count(*) FROM mta_aliases WHERE address='ana@a.test'`) != 1 {
 		t.Fatal("catch-all or identity alias missing")
@@ -326,5 +343,44 @@ func TestRequiredAliases(t *testing.T) {
 	must(t, f.st.Pool().QueryRow(ctx, `SELECT count(*) FROM aliases WHERE address='postmaster@a.test'`).Scan(&n))
 	if n != 1 {
 		t.Fatalf("postmaster@a.test exists %d times", n)
+	}
+}
+
+// The delivery log of a customer holds the mail of its VERIFIED domains
+// only: a customer who adds gmail.test (anyone can add any name) does not
+// read what the other customers send there.
+func TestDeliveryLogOnlyVerifiedDomains(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	for _, l := range [][2]string{
+		{"ana@a.test", "friend@gmail.test"},     // A sends out
+		{"berta@b.test", "boss@gmail.test"},     // B sends out
+		{"news@gmail.test", "ana@a.test"},       // A receives
+		{"berta@b.test", "ana@a.test"},          // B to A
+		{"stranger@gmail.test", "x@other.test"}, // nobody's
+	} {
+		_, err := f.st.db.Exec(ctx, `INSERT INTO mail_log(at, sender, recipient, status) VALUES(now(), $1, $2, 'sent')`, l[0], l[1])
+		must(t, err)
+	}
+	// A adds gmail.test without proving it
+	_, err := f.st.CreateDomain(ctx, Scope{CustomerID: f.a.ID}, "", "gmail.test", false)
+	must(t, err)
+	list, err := f.st.DeliveryLog(ctx, Scope{CustomerID: f.a.ID}, LogFilter{})
+	must(t, err)
+	if len(list) != 3 {
+		t.Errorf("A sees %d entries, want its own 3: %+v", len(list), list)
+	}
+	for _, e := range list {
+		if e.Sender == "berta@b.test" && e.Recipient == "boss@gmail.test" || e.Sender == "stranger@gmail.test" {
+			t.Errorf("A sees mail through an unverified domain: %+v", e)
+		}
+	}
+	list, err = f.st.DeliveryLog(ctx, Scope{CustomerID: f.b.ID}, LogFilter{})
+	must(t, err)
+	if len(list) != 2 {
+		t.Errorf("B sees %d entries, want its own 2: %+v", len(list), list)
+	}
+	if list, _ := f.st.DeliveryLog(ctx, Staff, LogFilter{}); len(list) != 5 {
+		t.Errorf("staff see %d entries, want all 5", len(list))
 	}
 }

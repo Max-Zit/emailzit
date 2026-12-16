@@ -62,9 +62,13 @@ func TestPairingCodeIsOneUseAndExpires(t *testing.T) {
 	if _, err := s.usePairingCode(ctx, "wrong"); err == nil {
 		t.Error("a wrong code was accepted")
 	}
-	// a wrong attempt also uses the code up
+	// a wrong attempt does NOT use the code up (anyone could spoil it);
+	// the right one does
+	if _, err := s.usePairingCode(ctx, body.Secret); err != nil {
+		t.Errorf("a wrong attempt spoiled the code: %v", err)
+	}
 	if _, err := s.usePairingCode(ctx, body.Secret); err == nil {
-		t.Error("the code still worked after an attempt")
+		t.Error("the code worked twice")
 	}
 
 	code, _, err = s.NewPairingCode(ctx, "admin", true, nil)
@@ -176,14 +180,13 @@ func TestPairingGivesTokenAndRelay(t *testing.T) {
 	if w := ask("nonsense", payload); w.Code != http.StatusUnauthorized {
 		t.Fatalf("a wrong code answered %d", w.Code)
 	}
-	// the code is used up by the attempt
-	if w := ask(secret, payload); w.Code != http.StatusUnauthorized {
-		t.Fatalf("the code still worked after an attempt (%d)", w.Code)
-	}
-
-	w := ask(newCode(), payload)
+	// a wrong attempt leaves the code working; it works once
+	w := ask(secret, payload)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("the pairing answered %d: %s", w.Code, w.Body.String())
+	}
+	if w2 := ask(secret, payload); w2.Code != http.StatusUnauthorized {
+		t.Fatalf("the code worked twice (%d)", w2.Code)
 	}
 	var out struct {
 		Token     string   `json:"api_token"`

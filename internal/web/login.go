@@ -171,7 +171,16 @@ type setupData struct {
 // handleSetup creates the first administrator. It works only while there
 // are no users, and asks for the one-time token from the server's data
 // directory, so nobody else on the network can claim a fresh server.
+//
+// The whole request holds setupMu: two requests at once must not both see
+// "no users" and both create an administrator, and the token is read and
+// cleared under the same lock. Without a token there is no setup at all,
+// not even with no users: the server makes a token at start when it has
+// no users, so one without a token lost its users while running (an
+// empty table must not turn the panel into a free-for-all).
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
+	s.setupMu.Lock()
+	defer s.setupMu.Unlock()
 	n, err := s.store.UserCount(r.Context())
 	if err != nil {
 		s.serverError(w, r, err)
@@ -181,7 +190,13 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	p := &Page{Title: "Set up EmailZit", Data: &setupData{NeedToken: s.setupToken != ""}}
+	p := &Page{Title: "Set up EmailZit", Data: &setupData{NeedToken: true}}
+	if s.setupToken == "" {
+		// not /login: that sends a server without users back here
+		p.Error = translate(s.lang(r, nil), "There is no setup token. Restart the server: it makes one when it has no users.")
+		s.render(w, r, http.StatusForbidden, "setup", p)
+		return
+	}
 	if r.Method == http.MethodGet {
 		s.render(w, r, http.StatusOK, "setup", p)
 		return
@@ -197,7 +212,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		fail("Too many failed attempts from your address. Try again later.")
 		return
 	}
-	if s.setupToken != "" && subtle.ConstantTimeCompare([]byte(strings.TrimSpace(r.FormValue("token"))), []byte(s.setupToken)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(r.FormValue("token"))), []byte(s.setupToken)) != 1 {
 		s.guard.fail(r.Context(), ip, "", "setup token")
 		fail("The setup token is wrong. It is in the file setup-token.txt in the server's data directory.")
 		return

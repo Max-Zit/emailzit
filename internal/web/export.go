@@ -294,10 +294,11 @@ func (s *Server) apiExportDownload(w http.ResponseWriter, r *http.Request) {
 	s.apiAudit(r, "customer.export.download", "customer:"+c.ID, "%s", r.PathValue("name"))
 }
 
-// apiServerStatus is the health of the server for WatchZit.
+// apiServerStatus is the health of the server for WatchZit. The customer
+// counts follow the scope of a HostZit link (E13).
 func (s *Server) apiServerStatus(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"product": "emailzit", "version": s.Version}
-	if counts, err := s.store.CustomerCounts(r.Context()); err == nil {
+	if counts, err := s.store.CustomerCounts(r.Context(), s.apiLink(r)); err == nil {
 		out["customers"] = counts
 	}
 	var st mailhelper.Status

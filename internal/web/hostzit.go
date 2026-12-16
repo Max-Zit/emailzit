@@ -404,6 +404,7 @@ type hostzitData struct {
 	Links     []linkView
 	All       []*store.Customer // every customer, to assign
 	Code      string            // a fresh pairing code, shown once
+	CodeFor   string            // the link it pairs again ("" = a new link)
 	RelayHost string
 	RelayPort int
 }

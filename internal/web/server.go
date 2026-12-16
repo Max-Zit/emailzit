@@ -36,6 +36,9 @@ type Server struct {
 	jobs jobList
 	// pairLimit counts the attempts at the pairing endpoint.
 	pairLimit pairingLimiter
+	// pairMu makes checking and using up the pairing code one step, so
+	// one code never makes two links.
+	pairMu sync.Mutex
 	// hosted remembers for a few minutes which domains HostZit hosts (the
 	// relay asks for every message).
 	hosted hostedCache
@@ -58,6 +61,10 @@ type Server struct {
 	// DevNo2FA skips the second factor (development server only).
 	DevNo2FA   bool
 	setupToken string
+	// setupMu makes the first-run setup one step: the token is checked,
+	// the first administrator created and the token cleared before another
+	// request may look.
+	setupMu sync.Mutex
 	// DataDir is the server's data directory (the root helper's requests).
 	DataDir string
 	// HelperAvailable replaces the check for the root helper (tests).
@@ -126,7 +133,11 @@ func New(ctx context.Context, st *store.Store, log *slog.Logger) (*Server, error
 func (s *Server) SetClock(now func() time.Time) { s.now = now }
 
 // SetSetupToken sets the token the first-run setup requires.
-func (s *Server) SetSetupToken(tok string) { s.setupToken = tok }
+func (s *Server) SetSetupToken(tok string) {
+	s.setupMu.Lock()
+	s.setupToken = tok
+	s.setupMu.Unlock()
+}
 
 // ---- network settings
 

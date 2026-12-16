@@ -62,6 +62,12 @@ type pairing struct {
 	By        string    `json:"by"`
 	ScopeAll  bool      `json:"scope_all"` // serve every customer
 	Customers []string  `json:"customers"` // the customers it serves otherwise
+	// LinkID is set when the code pairs ONE existing link again ("Pair
+	// again" at that link). Only such a code may touch a link that exists;
+	// a code for a new link that names the address of a linked HostZit is
+	// refused, or a code made for one client's HostZit could take over the
+	// link that serves everybody.
+	LinkID int64 `json:"link_id,omitempty"`
 }
 
 // NewPairingCode makes a code for the administrator to paste into HostZit.
@@ -69,6 +75,17 @@ type pairing struct {
 // administrator chose is kept with the code and the new link has it from
 // its first second.
 func (s *Server) NewPairingCode(ctx context.Context, by string, scopeAll bool, customers []string) (string, time.Time, error) {
+	return s.newPairingCode(ctx, pairing{By: by, ScopeAll: scopeAll, Customers: customers})
+}
+
+// NewRepairCode makes a code that pairs the link id again and nothing
+// else: the same HostZit gets a new token and relay login, and the link
+// keeps the customers the administrator set for it.
+func (s *Server) NewRepairCode(ctx context.Context, by string, linkID int64) (string, time.Time, error) {
+	return s.newPairingCode(ctx, pairing{By: by, LinkID: linkID})
+}
+
+func (s *Server) newPairingCode(ctx context.Context, p pairing) (string, time.Time, error) {
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", time.Time{}, err
@@ -76,8 +93,7 @@ func (s *Server) NewPairingCode(ctx context.Context, by string, scopeAll bool, c
 	secret := base64.RawURLEncoding.EncodeToString(raw[:])
 	until := s.now().Add(PairingLife)
 	sum := sha256.Sum256([]byte(secret))
-	p := pairing{Hash: base64.RawURLEncoding.EncodeToString(sum[:]), Expires: until, By: by,
-		ScopeAll: scopeAll, Customers: customers}
+	p.Hash, p.Expires = base64.RawURLEncoding.EncodeToString(sum[:]), until
 	if err := s.store.SetSetting(ctx, settingPairing, p); err != nil {
 		return "", time.Time{}, err
 	}
@@ -92,22 +108,32 @@ func (s *Server) NewPairingCode(ctx context.Context, by string, scopeAll bool, c
 	return pairingPrefix + base64.RawURLEncoding.EncodeToString(b), until, nil
 }
 
-// usePairingCode checks the secret HostZit sends and uses the code up. It
-// is used up even when the rest of the pairing fails, so a code cannot be
-// tried twice.
+// usePairingCode checks the secret HostZit sends and uses the code up.
+// A wrong secret leaves the code alone: anyone who reaches the endpoint
+// could otherwise spoil the administrator's code with any header, and a
+// secret of 256 bits behind five attempts a minute cannot be guessed. A
+// right secret uses the code up even when the rest of the pairing fails,
+// so it is never tried twice; checking and using up are one step, so two
+// requests at once never both get it.
 func (s *Server) usePairingCode(ctx context.Context, secret string) (*pairing, error) {
+	s.pairMu.Lock()
+	defer s.pairMu.Unlock()
 	var p pairing
 	if err := s.store.GetSetting(ctx, settingPairing, &p); err != nil || p.Hash == "" {
 		return nil, errors.New("no pairing code is open")
 	}
-	_ = s.store.SetSetting(ctx, settingPairing, pairing{}) // one use, whatever follows
 	if s.now().After(p.Expires) {
+		_ = s.store.SetSetting(ctx, settingPairing, pairing{})
 		return nil, errors.New("the pairing code has expired")
 	}
 	sum := sha256.Sum256([]byte(secret))
 	want, err := base64.RawURLEncoding.DecodeString(p.Hash)
 	if err != nil || subtle.ConstantTimeCompare(sum[:], want) != 1 {
 		return nil, errors.New("wrong pairing code")
+	}
+	if err := s.store.SetSetting(ctx, settingPairing, pairing{}); err != nil {
+		// a code that cannot be used up must not work: it would work again
+		return nil, fmt.Errorf("the pairing code cannot be used up: %w", err)
 	}
 	return &p, nil
 }
@@ -179,16 +205,35 @@ func (s *Server) handleLinkHostZit(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "invalid_address", err.Error(), "addresses")
 		return
 	}
-	// Pairing again with the same server replaces only THAT link: its old
-	// token and relay login go, everything of the other links stays (E7),
-	// and the link keeps the scope it has. A NEW link gets the scope of
-	// the code, so it never sees more than the administrator meant.
+	// A code for a NEW link makes only a new link, with the scope of the
+	// code. The address HostZit sends is its own word, so it never picks
+	// an existing link: a code made for one client's HostZit naming the
+	// address of the link that serves everybody would otherwise get that
+	// link's scope, its relay login and its token, and lock the real
+	// HostZit out. Only a code made with "Pair again" at a link replaces
+	// that link: its old token and relay login go, everything of the other
+	// links stays (E7), and it keeps the customers it has.
 	link, fresh := &store.HostZitLink{URL: u, ScopeAll: code.ScopeAll}, true
-	if old, err := s.store.HostZitLinkByURL(r.Context(), u); err == nil {
+	old, err := s.store.HostZitLinkByURL(r.Context(), u)
+	switch {
+	case err == nil && code.LinkID != old.ID:
+		s.log.Warn("pairing refused: the address is already linked", "ip", ip, "hostzit", u)
+		apiError(w, http.StatusConflict, "already_linked",
+			"this HostZit is already linked; pair it again with a code made by \"Pair again\" at its link in EmailZit, or unlink it first", "hostzit_url")
+		return
+	case err == nil:
 		link, fresh = old, false
 		if old.TokenID != "" {
 			_ = s.store.DeleteAPIToken(r.Context(), old.TokenID)
 		}
+	case !errors.Is(err, store.ErrNotFound):
+		s.apiInternal(w, r, err)
+		return
+	case code.LinkID != 0:
+		s.log.Warn("pairing refused: the code is for another link", "ip", ip, "hostzit", u)
+		apiError(w, http.StatusConflict, "wrong_server",
+			"this code pairs another HostZit again; make a new pairing code in EmailZit", "hostzit_url")
+		return
 	}
 	tok, rec, err := s.store.CreateAPIToken(r.Context(), linkTokenName,
 		[]string{store.ScopeCustomersRead, store.ScopeCustomersWrite, store.ScopeSSO}, addrs, 0, pairingBy)
@@ -401,6 +446,25 @@ func (s *Server) certPin() string {
 // uses it may see, and its link has that from the first second (E13).
 func (s *Server) handleHostZitCode(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
+	// "Pair again" at a link: a code for that link alone, it keeps its
+	// customers
+	if id, _ := strconv.ParseInt(r.FormValue("link"), 10, 64); id > 0 {
+		l, err := s.store.HostZitLinkByID(r.Context(), id)
+		if err != nil {
+			s.redirectErr(w, r, "/settings/hostzit", "Not linked.")
+			return
+		}
+		code, until, err := s.NewRepairCode(r.Context(), userFrom(r).Username, l.ID)
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		s.audit(r, "hostzit.code", "settings", "pairing code to pair %s again (valid until %s)", l.URL, until.UTC().Format(time.RFC3339))
+		d := s.hostzitPage(r.Context())
+		d.Code, d.CodeFor = code, l.URL
+		s.render(w, r, http.StatusOK, "hostzit", &Page{Title: "HostZit", Nav: "settings", Data: d})
+		return
+	}
 	// "all customers" has to be said; a form that says nothing serves
 	// nobody until the customers are chosen
 	all := r.FormValue("scope") == "all"

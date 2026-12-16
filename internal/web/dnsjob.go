@@ -71,6 +71,54 @@ func (s *Server) CheckDNS(ctx context.Context) {
 		}
 		s.verifyInDNS(ctx, d)
 		s.checkDKIM(ctx, d)
+		s.saveDNSState(ctx, d)
+	}
+}
+
+// saveDNSState writes down what the public DNS says about the six records
+// that decide whether mail for a domain works and is protected: MX, SPF,
+// DKIM, DMARC, MTA-STS and the TLS reports. The panel checks records live
+// while an administrator watches the page; this saved answer is what the
+// API hands to a console, so reading the API never starts a pile of DNS
+// lookups.
+func (s *Server) saveDNSState(ctx context.Context, d *store.Domain) {
+	m := s.MailConfig(ctx)
+	if m.Hostname == "" {
+		return // nothing points at this server yet
+	}
+	k, err := s.store.DKIM(ctx, d.ID)
+	if err != nil {
+		k = nil
+	}
+	recs := mailRecords(d, m, k)
+	// which of the records answers which field
+	want := map[string]*string{}
+	st := store.DomainDNSState{CheckedAt: s.now()}
+	want["MX "+d.Name] = &st.MX
+	want["TXT _dmarc."+d.Name] = &st.DMARC
+	want["TXT _mta-sts."+d.Name] = &st.MTASTS
+	want["TXT _smtp._tls."+d.Name] = &st.TLSRPT
+	if k != nil && k.Selector != "" {
+		want["TXT "+k.RecordName()] = &st.DKIM
+	}
+	var picked []DNSRecord
+	fields := []*string{}
+	for _, r := range recs {
+		switch {
+		case r.Type == "TXT" && strings.HasPrefix(r.Value, "v=spf1"):
+			picked, fields = append(picked, r), append(fields, &st.SPF)
+		default:
+			if f, ok := want[r.Type+" "+r.Name]; ok {
+				picked, fields = append(picked, r), append(fields, f)
+			}
+		}
+	}
+	res := s.checkRecords(ctx, d.Name, picked)
+	for i, f := range fields {
+		*f = res[i]
+	}
+	if err := s.store.SaveDomainDNSState(ctx, d.ID, st); err != nil {
+		s.log.Warn("the DNS state of the domain cannot be saved", "domain", d.Name, "err", err)
 	}
 }
 

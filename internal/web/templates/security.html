@@ -17,6 +17,7 @@
       <label>{{.T "Block length (minutes)"}}<input type="number" name="block_minutes" value="{{.Data.X.BlockMinutes}}" min="1" max="10080" required><small>{{.T "Doubles for every repeated block within a day (up to 7 days)."}}</small></label>
     </div>
     <p class="small muted">{{.T "Two-factor sign-in is always required. Sign-ins from the server itself (127.0.0.1) are never blocked."}}</p>
+    <label>{{.T "Trusted API clients"}} <small>{{.T "optional"}}</small><textarea name="trusted_api_clients" rows="2" spellcheck="false" placeholder="203.0.113.10">{{.Data.TrustedText}}</textarea><small>{{.T "Single addresses of machines that call the REST API (a central console, a billing system), one per line. A wrong or expired API token from such an address is not counted toward the block of the address, so an old token cannot lock you out of the panel; signing in to the panel and to webmail stays guarded for them like for everybody else."}}</small></label>
     <div><button class="primary">{{.T "Save"}}</button></div>
   </form>
 </section>

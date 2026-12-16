@@ -32,6 +32,37 @@ func (s *Store) SetSetting(ctx context.Context, key string, v any) error {
 	return err
 }
 
+// ---- the installation's own id
+
+// instanceIDKey is the settings key under which the id is kept.
+const instanceIDKey = "instance_id"
+
+// InstanceID is a UUID made once for this installation and kept from then
+// on. It lives in the database, so a restored backup carries it along and
+// a central console (FullZit) can tell this server from a freshly
+// installed one that answers under the same name. It is not a secret and
+// it is not a token: it says who, never what may be done.
+func (s *Store) InstanceID(ctx context.Context) (string, error) {
+	var id string
+	if err := s.GetSetting(ctx, instanceIDKey, &id); err != nil {
+		return "", err
+	}
+	if id != "" {
+		return id, nil
+	}
+	raw, err := json.Marshal(NewID())
+	if err != nil {
+		return "", err
+	}
+	// Two calls at the same time keep the id the first one stored, so the
+	// answer is read back instead of assumed.
+	if _, err := s.db.Exec(ctx, `INSERT INTO settings(key, value) VALUES($1,$2) ON CONFLICT (key) DO NOTHING`, instanceIDKey, raw); err != nil {
+		return "", err
+	}
+	err = s.GetSetting(ctx, instanceIDKey, &id)
+	return id, err
+}
+
 // ---- sign-in blocks
 
 // Block is a blocked client address.

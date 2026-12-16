@@ -7,6 +7,7 @@
 <section class="panel">
   <h2>{{template "icon" "key"}}{{.T "REST API"}}</h2>
   <p class="muted">{{.T "Billing systems (for example the MaxZit portal) and HostZit create, suspend and terminate customers, change packages, read usage and open the customer panel through the API. Every token has only the permissions you give it; it can be limited to addresses and is shown only once."}}</p>
+  <p class="muted">{{.T "A console that only watches the server needs the single permission read: it opens every reading below and can change nothing, not even if the token is stolen. Downloading a customer's exported mail is not a reading and stays with customers:write."}}</p>
   {{with .Data.NewToken}}
   <div class="notice-ok panel">
     <p><b>{{$.Data.NewName}}</b> — {{$.T "copy the token now: it is shown only once."}}</p>
@@ -41,7 +42,8 @@
 <section class="panel">
   <h2>{{.T "How to use the API"}}</h2>
   <pre class="small">curl -H "Authorization: Bearer ezt_…" https://{{.Host}}/api/v1/customers
-GET  /api/v1/zit/info                     (no token)
+GET  /api/v1/zit/info                     (no token: product, version, api_version, features)
+                                          (with a token also instance_id and token{name,scopes,expires_at})
 GET  /api/v1/packages
 GET  /api/v1/customers                    ?q= &amp;status= &amp;limit= &amp;cursor=
 POST /api/v1/customers                    {"id","external_id","username","name","email","package"}  Idempotency-Key
@@ -59,7 +61,10 @@ GET  /api/v1/jobs/{job_id}                → {"status":"running|done|failed","r
 GET  /api/v1/customers/{id}/exports       → {"items":[{"name","size","time"}]}
 GET  /api/v1/customers/{id}/exports/{name}  the .tar.gz (customers:write)
 POST /api/v1/customers/{id}/import?format=emailzit|cpanel   body: the .tar.gz → 202 {"job_id"}
-GET  /api/v1/server/status                → services, queue, disk, certificate (WatchZit)</pre>
+GET  /api/v1/customers/{id}/domains       → per domain: dns{mx,spf,dkim,dmarc,mta_sts,tlsrpt}, counts
+GET  /api/v1/domains/{id}/mailboxes       ?cursor= &amp;limit=  address, quota, used, status, forward_to
+GET  /api/v1/domains/{id}/aliases         ?cursor= &amp;limit=  address, destinations, send_as
+GET  /api/v1/server/status                → services, queue, disk, certificate, update, backup (WatchZit)</pre>
 </section>
 </div>
 </div>

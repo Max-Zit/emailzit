@@ -132,12 +132,15 @@ func TestRoles(t *testing.T) {
 		method, pattern, _ := strings.Cut(rt.pattern, " ")
 		path := wild.ReplaceAllString(pattern, "00000000-0000-4000-8000-000000000000")
 		for sc, tk := range tokens {
+			// the read-only scope opens the readings as well, and only
+			// those: everything else must still refuse it
+			own := sc == rt.who || (sc == store.ScopeRead && rt.alsoRead)
 			code, _ := call(t, h, method, path, tk, "{}")
-			if sc != rt.who && code != http.StatusForbidden {
+			if !own && code != http.StatusForbidden {
 				t.Errorf("API %s %s needs %s: a %s token got %d", method, path, rt.who, sc, code)
 			}
-			if sc == rt.who && (code == http.StatusForbidden || code == http.StatusUnauthorized || code >= 500) {
-				t.Errorf("API %s %s: its own scope %s got %d", method, path, sc, code)
+			if own && (code == http.StatusForbidden || code == http.StatusUnauthorized || code >= 500) {
+				t.Errorf("API %s %s: the scope %s got %d", method, path, sc, code)
 			}
 			checked++
 		}

@@ -63,9 +63,10 @@ func (s *Server) handleNetworkSave(w http.ResponseWriter, r *http.Request) {
 }
 
 type securityData struct {
-	X        SecuritySettings
-	Blocks   []store.Block
-	FourEyes bool
+	X           SecuritySettings
+	Blocks      []store.Block
+	FourEyes    bool
+	TrustedText string
 }
 
 func (s *Server) handleSecurity(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +79,8 @@ func (s *Server) showSecurity(w http.ResponseWriter, r *http.Request, status int
 		s.serverError(w, r, err)
 		return
 	}
-	p := &Page{Title: "Sign-in and security", Nav: "settings", Data: &securityData{X: x, Blocks: blocks, FourEyes: s.fourEyesOn(r.Context())}}
+	p := &Page{Title: "Sign-in and security", Nav: "settings", Data: &securityData{X: x, Blocks: blocks, FourEyes: s.fourEyesOn(r.Context()),
+		TrustedText: strings.Join(x.TrustedAPIClients, "\n")}}
 	if errMsg != "" {
 		p.Error = translate(s.lang(r, userFrom(r)), errMsg)
 	}
@@ -90,9 +92,18 @@ func formInt(r *http.Request, k string) int {
 	return n
 }
 
+// trustedList writes the trusted API clients for the audit log.
+func trustedList(list []string) string {
+	if len(list) == 0 {
+		return "none"
+	}
+	return strings.Join(list, ", ")
+}
+
 func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 	x := SecuritySettings{SessionHours: formInt(r, "session_hours"), IdleMinutes: formInt(r, "idle_minutes"), MaxAttempts: formInt(r, "max_attempts"),
-		WindowMinutes: formInt(r, "window_minutes"), BlockMinutes: formInt(r, "block_minutes")}
+		WindowMinutes: formInt(r, "window_minutes"), BlockMinutes: formInt(r, "block_minutes"),
+		TrustedAPIClients: netacl.Split(r.FormValue("trusted_api_clients"))}
 	if err := x.Validate(); err != nil {
 		s.showSecurity(w, r, http.StatusBadRequest, x, err.Error())
 		return
@@ -101,8 +112,8 @@ func (s *Server) handleSecuritySave(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin",
-		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes)
+	s.audit(r, "settings.security", "settings", "sessions %dh, idle %dmin; block after %d failures in %dmin for %dmin; trusted API clients: %s",
+		x.SessionHours, x.IdleMinutes, x.MaxAttempts, x.WindowMinutes, x.BlockMinutes, trustedList(x.TrustedAPIClients))
 	s.redirect(w, r, "/settings/security", "Saved.")
 }
 

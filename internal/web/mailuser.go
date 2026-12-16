@@ -116,7 +116,7 @@ func (s *Server) mailUserRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /mail/logout", s.handleMailLogout)
 	mux.HandleFunc("POST /mail/lang", s.handleMailLang)
 	m := func(pattern string, h http.HandlerFunc) {
-		s.routes = append(s.routes, routeInfo{pattern, "mail"})
+		s.routes = append(s.routes, routeInfo{pattern: pattern, who: "mail"})
 		mux.Handle(pattern, s.requireMailUser(h))
 	}
 	m("GET /mail", s.handleMailHome)

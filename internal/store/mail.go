@@ -973,6 +973,9 @@ type MailboxFilter struct {
 	DomainID   string
 	Query      string
 	Limit      int // 0 = 1000, at most 5000; All = every row
+	// After is the address the last page ended with: the next page starts
+	// behind it (the API's cursor pages).
+	After string
 }
 
 // Mailboxes lists mailboxes in the scope.
@@ -988,7 +991,8 @@ func (s *Store) Mailboxes(ctx context.Context, sc Scope, f MailboxFilter) ([]*Ma
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+mailboxCols+` FROM mailboxes m
 		WHERE ($1 = '' OR m.customer_id::text = $1) AND ($2 = '' OR m.domain_id::text = $2) AND ($3 = '' OR m.address LIKE $3)
-		ORDER BY m.address LIMIT $4`, f.CustomerID, f.DomainID, likeQuery(f.Query), limitArg(f.Limit))
+			AND ($5 = '' OR m.address > $5)
+		ORDER BY m.address LIMIT $4`, f.CustomerID, f.DomainID, likeQuery(f.Query), limitArg(f.Limit), strings.ToLower(strings.TrimSpace(f.After)))
 	if err != nil {
 		return nil, err
 	}
@@ -1326,6 +1330,35 @@ func (s *Store) Aliases(ctx context.Context, sc Scope, customerID, domainID stri
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+aliasCols+` FROM aliases a WHERE ($1 = '' OR a.customer_id::text = $1) AND ($2 = '' OR a.domain_id::text = $2)
 		ORDER BY a.address LIMIT 5000`, customerID, domainID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Alias
+	for rows.Next() {
+		a, err := scanAlias(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// AliasesPage lists the aliases of a domain in pages: it starts behind
+// the address after and answers at most limit rows (the API's cursor
+// pages).
+func (s *Store) AliasesPage(ctx context.Context, sc Scope, domainID, after string, limit int) ([]*Alias, error) {
+	if limit <= 0 || limit > 5000 {
+		limit = 500
+	}
+	customerID := ""
+	if sc.IsCustomer() {
+		customerID = sc.CustomerID
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+aliasCols+` FROM aliases a
+		WHERE ($1 = '' OR a.customer_id::text = $1) AND a.domain_id::text = $2 AND ($3 = '' OR a.address > $3)
+		ORDER BY a.address LIMIT $4`, customerID, domainID, strings.ToLower(strings.TrimSpace(after)), limit)
 	if err != nil {
 		return nil, err
 	}

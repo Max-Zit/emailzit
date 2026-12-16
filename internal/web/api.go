@@ -68,14 +68,24 @@ type apiRate struct {
 	hits map[string][]time.Time
 }
 
+// trustedFailsPerMinute is what a trusted API client may get wrong per
+// minute. It is not counted toward the block of the address, so this is
+// the only thing that stands between a stale console and an endless row
+// of tries.
+const trustedFailsPerMinute = 30
+
 func (a *apiRate) allow(id string, now time.Time) bool {
+	return a.allowN(id, now, 600)
+}
+
+func (a *apiRate) allowN(id string, now time.Time, max int) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.hits == nil {
 		a.hits = map[string][]time.Time{}
 	}
 	l := prune(a.hits[id], now.Add(-time.Minute))
-	if len(l) >= 600 {
+	if len(l) >= max {
 		a.hits[id] = l
 		return false
 	}
@@ -86,29 +96,37 @@ func (a *apiRate) allow(id string, now time.Time) bool {
 func (s *Server) apiHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.apiRoutes = nil
-	need := func(pattern, scope string, h http.HandlerFunc) {
-		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern, scope})
-		mux.Handle(pattern, s.apiAuth(scope, h))
+	add := func(pattern, scope string, alsoRead bool, h http.HandlerFunc) {
+		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: scope, alsoRead: alsoRead})
+		mux.Handle(pattern, s.apiAuth(scope, alsoRead, h))
 	}
+	// need: only the named scope opens the call.
+	need := func(pattern, scope string, h http.HandlerFunc) { add(pattern, scope, false, h) }
+	// read: the read-only scope opens it as well. Only state is read this
+	// way - never a change, and never a customer's exported mail.
+	read := func(pattern, scope string, h http.HandlerFunc) { add(pattern, scope, true, h) }
 	mux.HandleFunc("GET /api/v1/zit/info", s.apiInfo)
-	need("GET /api/v1/packages", store.ScopeCustomersRead, s.apiPackages)
-	need("GET /api/v1/customers", store.ScopeCustomersRead, s.apiCustomers)
+	read("GET /api/v1/packages", store.ScopeCustomersRead, s.apiPackages)
+	read("GET /api/v1/customers", store.ScopeCustomersRead, s.apiCustomers)
 	need("POST /api/v1/customers", store.ScopeCustomersWrite, s.apiCustomerCreate)
-	need("GET /api/v1/customers/{id}", store.ScopeCustomersRead, s.apiCustomer)
+	read("GET /api/v1/customers/{id}", store.ScopeCustomersRead, s.apiCustomer)
 	need("PATCH /api/v1/customers/{id}", store.ScopeCustomersWrite, s.apiCustomerUpdate)
 	need("POST /api/v1/customers/{id}/suspend", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerSuspended))
 	need("POST /api/v1/customers/{id}/unsuspend", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerActive))
 	need("POST /api/v1/customers/{id}/terminate", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerTerminated))
 	need("PUT /api/v1/customers/{id}/package", store.ScopeCustomersWrite, s.apiCustomerPackage)
 	need("PUT /api/v1/customers/{id}/mailbox-packages", store.ScopeCustomersWrite, s.apiCustomerMailboxPackages)
-	need("GET /api/v1/customers/{id}/usage", store.ScopeUsage, s.apiCustomerUsage)
+	read("GET /api/v1/customers/{id}/usage", store.ScopeUsage, s.apiCustomerUsage)
 	need("PUT /api/v1/customers/{id}/web-uids", store.ScopeCustomersWrite, s.apiWebUIDs)
 	need("POST /api/v1/customers/{id}/export", store.ScopeCustomersWrite, s.apiExport)
 	need("POST /api/v1/customers/{id}/import", store.ScopeCustomersWrite, s.apiImport)
-	need("GET /api/v1/customers/{id}/exports", store.ScopeCustomersRead, s.apiExports)
+	read("GET /api/v1/customers/{id}/exports", store.ScopeCustomersRead, s.apiExports)
 	need("GET /api/v1/customers/{id}/exports/{name}", store.ScopeCustomersWrite, s.apiExportDownload)
-	need("GET /api/v1/jobs/{id}", store.ScopeCustomersRead, s.apiJob)
-	need("GET /api/v1/server/status", store.ScopeCustomersRead, s.apiServerStatus)
+	read("GET /api/v1/jobs/{id}", store.ScopeCustomersRead, s.apiJob)
+	read("GET /api/v1/server/status", store.ScopeCustomersRead, s.apiServerStatus)
+	read("GET /api/v1/customers/{id}/domains", store.ScopeCustomersRead, s.apiCustomerDomains)
+	read("GET /api/v1/domains/{id}/mailboxes", store.ScopeCustomersRead, s.apiDomainMailboxes)
+	read("GET /api/v1/domains/{id}/aliases", store.ScopeCustomersRead, s.apiDomainAliases)
 	need("POST /api/v1/customers/{id}/sso", store.ScopeSSO, s.apiCustomerSSO)
 	// pairing: step 1 carries the pairing code instead of a token, the
 	// other two the token of the paired HostZit
@@ -121,37 +139,74 @@ func (s *Server) apiHandler() http.Handler {
 	return mux
 }
 
-// apiAuth checks the token, its address list, scope and rate.
-func (s *Server) apiAuth(scope string, next http.HandlerFunc) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ip := clientIP(r)
-		h := r.Header.Get("Authorization")
-		tok, ok := strings.CutPrefix(h, "Bearer ")
-		if !ok || tok == "" {
-			apiError(w, http.StatusUnauthorized, "unauthorized", "an API token is required", "")
-			return
+// apiTokenOf checks the token of a call: the block of the address, the
+// token itself, its address list and its rate. It writes the answer and
+// returns false when the call may not go on.
+//
+// A wrong or run-out token from a "trusted API client" (Settings →
+// Sign-in and security) is NOT counted toward the block of the address: a
+// console whose token was revoked or has expired must not be able to lock
+// the administrators out of their own panel. Those addresses are held back
+// by a small rate limit of their own instead, and the sign-in of the panel
+// is guarded for them exactly as for everybody else.
+func (s *Server) apiTokenOf(w http.ResponseWriter, r *http.Request) (*store.APIToken, bool) {
+	ip := clientIP(r)
+	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	tok = strings.TrimSpace(tok)
+	if !ok || tok == "" {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="EmailZit API"`)
+		apiError(w, http.StatusUnauthorized, "unauthorized", "an API token is required", "")
+		return nil, false
+	}
+	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address", "")
+		return nil, false
+	}
+	t, err := s.store.APITokenBySecret(r.Context(), tok, ip)
+	if err != nil {
+		reason, msg := "invalid_token", "the API token is not valid"
+		if errors.Is(err, store.ErrExpired) {
+			reason, msg = "expired_token", "the API token has expired"
 		}
-		if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
-			apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts from this address", "")
-			return
-		}
-		t, err := s.store.APITokenBySecret(r.Context(), strings.TrimSpace(tok), ip)
-		if err != nil {
+		if s.trustedAPIClient(r.Context(), ip) {
+			if !s.apiRate.allowN("trusted:"+ip, s.now(), trustedFailsPerMinute) {
+				w.Header().Set("Retry-After", "60")
+				apiError(w, http.StatusTooManyRequests, "rate_limited", "too many calls; try again in a minute", "")
+				return nil, false
+			}
+		} else {
 			s.guard.fail(r.Context(), ip, "", "API token")
-			apiError(w, http.StatusUnauthorized, "unauthorized", "the API token is not valid", "")
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer error="`+reason+`"`)
+		apiError(w, http.StatusUnauthorized, "unauthorized", msg, "")
+		return nil, false
+	}
+	if !t.AllowsIP(ip) {
+		apiError(w, http.StatusForbidden, "forbidden", "the token may not be used from this address", "")
+		return nil, false
+	}
+	if !s.apiRate.allow(t.ID, s.now()) {
+		w.Header().Set("Retry-After", "60")
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many calls; try again in a minute", "")
+		return nil, false
+	}
+	return t, true
+}
+
+// apiAuth checks the token and the scope of a call. alsoRead marks a call
+// the read-only scope opens besides its own scope.
+func (s *Server) apiAuth(scope string, alsoRead bool, next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t, ok := s.apiTokenOf(w, r)
+		if !ok {
 			return
 		}
-		if !t.AllowsIP(ip) {
-			apiError(w, http.StatusForbidden, "forbidden", "the token may not be used from this address", "")
-			return
-		}
-		if !t.Has(scope) {
-			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+scope, "")
-			return
-		}
-		if !s.apiRate.allow(t.ID, s.now()) {
-			w.Header().Set("Retry-After", "60")
-			apiError(w, http.StatusTooManyRequests, "rate_limited", "too many calls; try again in a minute", "")
+		if !t.Has(scope) && !(alsoRead && t.Has(store.ScopeRead)) {
+			missing := scope
+			if alsoRead {
+				missing = scope + " or " + store.ScopeRead
+			}
+			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+missing, "")
 			return
 		}
 		ctx := context.WithValue(r.Context(), apiCtxKey{}, t)
@@ -172,12 +227,49 @@ func (s *Server) apiAudit(r *http.Request, action, target, format string, args .
 	s.auditAs(r, "api:"+apiToken(r).Name, action, target, format, args...)
 }
 
+// apiVersion is the version of this API. It is raised only if a call ever
+// had to change shape; everything so far was added next to what was there.
+const apiVersion = 1
+
+// apiFeatures says what this server can do, so a console asks only for
+// what it will get instead of trying every call (C1 of the Zit API
+// convention shared by all MaxZit products).
+var apiFeatures = []string{"customers", "usage", "sso", "exports", "imports", "hostzit-link",
+	"read-scope", "instance-id", "domains", "mailboxes", "aliases", "server-status", "trusted-api-clients"}
+
+// apiInfo says what this server is. Without a token it answers what it
+// always has. With one it adds the installation's own id and what the
+// token may do, so a central console sees a reinstalled server and can
+// warn about a token with more rights than it needs. A token that IS sent
+// must be valid: a wrong one is refused here as on every other call.
 func (s *Server) apiInfo(w http.ResponseWriter, r *http.Request) {
 	scheme := "https"
 	if r.TLS == nil {
 		scheme = "http"
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"product": "emailzit", "version": s.Version, "panel_url": scheme + "://" + r.Host + "/"})
+	out := map[string]any{"product": "emailzit", "version": s.Version, "api_version": apiVersion,
+		"panel_url": scheme + "://" + r.Host + "/", "features": apiFeatures}
+	if r.Header.Get("Authorization") != "" {
+		t, ok := s.apiTokenOf(w, r)
+		if !ok {
+			return
+		}
+		id, err := s.store.InstanceID(r.Context())
+		if err != nil {
+			s.apiInternal(w, r, err)
+			return
+		}
+		scopes := t.Scopes
+		if scopes == nil {
+			scopes = []string{}
+		}
+		tok := map[string]any{"name": t.Name, "scopes": scopes, "expires_at": nil}
+		if t.ExpiresAt != nil {
+			tok["expires_at"] = t.ExpiresAt.UTC()
+		}
+		out["instance_id"], out["token"] = id, tok
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---- JSON shapes

@@ -249,6 +249,15 @@ type SecuritySettings struct {
 	MaxAttempts   int `json:"max_attempts"`
 	WindowMinutes int `json:"window_minutes"`
 	BlockMinutes  int `json:"block_minutes"`
+	// TrustedAPIClients are single addresses of machines that call the
+	// REST API: a central console, a billing system. A wrong or run-out
+	// API token from such an address is not counted toward the block of
+	// the address, so a stale token cannot lock the administrators out of
+	// their own panel. Nothing else changes for them: the sign-in of the
+	// panel and of webmail is guarded for them like for everybody else,
+	// the address list of a token still holds, and a listed address may
+	// only get trustedFailsPerMinute tokens wrong a minute.
+	TrustedAPIClients []string `json:"trusted_api_clients,omitempty"`
 }
 
 // DefaultSecurity: the panels of a mail server are reached from
@@ -268,8 +277,38 @@ func (x SecuritySettings) Validate() error {
 		return errors.New("the counting period must be 1–1440 minutes")
 	case x.BlockMinutes < 1 || x.BlockMinutes > 10080:
 		return errors.New("the block must last 1–10080 minutes")
+	case len(x.TrustedAPIClients) > netacl.MaxEntries:
+		return errors.New("there are too many trusted API clients")
+	}
+	for _, a := range x.TrustedAPIClients {
+		p, err := netacl.ParsePrefix(a)
+		if err != nil {
+			return errors.New("a trusted API client is not an IP address: " + a)
+		}
+		if !p.IsSingleIP() {
+			// A whole network whose wrong tokens are never counted is
+			// not what this is for: name the machines themselves.
+			return errors.New("write single addresses here, not a network: " + a)
+		}
 	}
 	return nil
+}
+
+// trustedAPIClient reports whether ip is one of the trusted API clients.
+func (s *Server) trustedAPIClient(ctx context.Context, ip string) bool {
+	list := s.security(ctx).TrustedAPIClients
+	if len(list) == 0 {
+		return false
+	}
+	a, ok := netacl.AddrOf(ip)
+	if !ok {
+		return false
+	}
+	nets, err := netacl.Parse(list)
+	if err != nil {
+		return false
+	}
+	return netacl.Contains(nets, a)
 }
 
 func (s *Server) security(ctx context.Context) SecuritySettings {
@@ -310,7 +349,7 @@ func (s *Server) Handler() http.Handler {
 	// operator, customer); admin: server settings and staff accounts.
 	s.routes = nil
 	reg := func(pattern, who string, h http.Handler) {
-		s.routes = append(s.routes, routeInfo{pattern, who})
+		s.routes = append(s.routes, routeInfo{pattern: pattern, who: who})
 		mux.Handle(pattern, h)
 	}
 	app := func(pattern string, h http.HandlerFunc) { reg(pattern, "app", s.requireUser(h)) }
@@ -606,4 +645,9 @@ func storeErr(err error) string {
 // routeInfo is a protected route: app (any panel login), staff, staffWrite
 // (admin, operator), write (admin, operator, customer), admin, or mail (a
 // mail user's own pages).
-type routeInfo struct{ pattern, who string }
+type routeInfo struct {
+	pattern, who string
+	// alsoRead marks an API route that the read-only scope opens as well
+	// as the scope in who.
+	alsoRead bool
+}

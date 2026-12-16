@@ -25,6 +25,12 @@ var ErrNotFound = errors.New("not found")
 // ErrConflict is returned when a unique name is already taken.
 var ErrConflict = errors.New("already exists")
 
+// ErrExpired is returned for an API token that exists but has run out.
+// It is told apart from an unknown token so a console can be answered with
+// error="expired_token": the token was right once, and its owner should
+// renew it instead of hunting for a typing mistake.
+var ErrExpired = errors.New("expired")
+
 // Store wraps the connection pool.
 type Store struct {
 	db  *pgxpool.Pool

@@ -11,12 +11,14 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/max-zit/emailzit/internal/auth"
 	"github.com/max-zit/emailzit/internal/mailhelper"
 	"github.com/max-zit/emailzit/internal/store"
+	"github.com/max-zit/emailzit/internal/update"
 )
 
 // Export of a customer (INTEGRATION P8): the mail helper packs the
@@ -319,7 +321,87 @@ func (s *Server) apiServerStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		out["ok"] = ok
 	}
+	out["update"] = s.apiUpdateState()
+	out["backup"] = s.apiBackupState(r)
 	writeJSON(w, http.StatusOK, out)
+}
+
+// apiUpdateState is what the last check for a new version found. The check
+// itself runs every six hours; reading this never starts one, so a console
+// asking every minute costs the release source nothing.
+func (s *Server) apiUpdateState() map[string]any {
+	s.upd.mu.Lock()
+	latest, checked, cerr := s.upd.latest, s.upd.checked, s.upd.err
+	s.upd.mu.Unlock()
+	out := map[string]any{"available": false, "latest": "", "channel": updateChannel(s.updateSource()), "checked_at": nil}
+	if !checked.IsZero() {
+		out["checked_at"] = checked.UTC()
+	}
+	if latest != nil {
+		out["latest"] = latest.Version
+		out["available"] = update.Newer(latest.Version, s.Version)
+	}
+	if cerr != "" {
+		out["error"] = cerr
+	}
+	return out
+}
+
+// updateChannel names where this server takes its releases from: the
+// published ones, the testing channel of a candidate, or a source an
+// administrator set by hand.
+func updateChannel(source string) string {
+	switch {
+	case source == update.DefaultSource:
+		return "latest"
+	case strings.Contains(source, "testing"):
+		return "testing"
+	default:
+		return "custom"
+	}
+}
+
+// apiBackupState is the nightly backup of the console, which carries the
+// mail of the customers as well. last_ok_at is the time of the last run
+// that worked; a run that failed leaves it empty, because the server does
+// not keep the time of the one before it.
+func (s *Server) apiBackupState(r *http.Request) map[string]any {
+	b := s.backupSettings(r.Context())
+	out := map[string]any{"enabled": b.Enabled, "status": "never", "last_run_at": nil, "last_ok_at": nil}
+	switch {
+	case !b.Enabled:
+		out["status"] = "off"
+	case b.LastRun.IsZero():
+		out["status"] = "never"
+	case b.LastOK:
+		out["status"] = "ok"
+		out["last_ok_at"] = b.LastRun.UTC()
+	default:
+		out["status"] = "failed"
+		if b.LastError != "" {
+			out["error"] = b.LastError
+		}
+	}
+	if !b.LastRun.IsZero() {
+		out["last_run_at"] = b.LastRun.UTC()
+	}
+	mail := map[string]any{"enabled": b.Mail.Enabled, "status": "never", "last_run_at": nil, "customers": b.Mail.LastCustomers}
+	switch {
+	case !b.Mail.Enabled:
+		mail["status"] = "off"
+	case b.Mail.LastRun.IsZero():
+		mail["status"] = "never"
+	case b.Mail.LastError != "":
+		mail["status"] = "failed"
+		mail["error"] = b.Mail.LastError
+	default:
+		mail["status"] = "ok"
+	}
+	if !b.Mail.LastRun.IsZero() {
+		mail["last_run_at"] = b.Mail.LastRun.UTC()
+	}
+	out["mail"] = mail
+	return out
 }
 
 // ---- panel (staff, customer page)

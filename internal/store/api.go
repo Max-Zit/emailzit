@@ -13,6 +13,13 @@ import (
 
 // API scopes.
 const (
+	// ScopeRead opens every read call of the API and nothing else: the
+	// server's state, packages, customers, usage, domains, mailboxes and
+	// aliases. A console that only looks at the server (FullZit) needs
+	// this one scope instead of the read scopes below, and can change
+	// nothing even if its token is stolen. It does not open the download
+	// of a customer's export: that is the mail itself, not a reading.
+	ScopeRead           = "read"
 	ScopeCustomersRead  = "customers:read"
 	ScopeCustomersWrite = "customers:write"
 	ScopeSSO            = "sso:create"
@@ -20,7 +27,7 @@ const (
 )
 
 // Scopes lists all API scopes.
-var Scopes = []string{ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO}
+var Scopes = []string{ScopeRead, ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO}
 
 // usernameAPI is the customer username shared with HostZit.
 var usernameAPI = regexp.MustCompile(`^[a-z][a-z0-9]{2,15}$`)
@@ -152,7 +159,7 @@ func (s *Store) APITokenBySecret(ctx context.Context, tok, ip string) (*APIToken
 		return nil, notFound(err)
 	}
 	if t.ExpiresAt != nil && s.now().After(*t.ExpiresAt) {
-		return nil, ErrNotFound
+		return nil, ErrExpired
 	}
 	if t.LastUsedAt == nil || s.now().Sub(*t.LastUsedAt) > time.Minute || t.LastIP != ip {
 		_, _ = s.db.Exec(ctx, `UPDATE api_tokens SET last_used_at=$2, last_ip=$3 WHERE id=$1`, t.ID, s.now(), ip)

@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/textproto"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/sendcount"
 	"github.com/max-zit/emailzit/internal/store"
 )
 
@@ -42,6 +45,7 @@ func TestPrepare(t *testing.T) {
 		"two From":      "From: x@acme.test\nFrom: y@acme.test\nTo: a@b.test\n\nhi",
 		"bad header":    "From x@acme.test\nTo: a@b.test\n\nhi",
 		"bad To":        "From: x@acme.test\nTo: <<a\n\nhi",
+		"bare CR":       "From: x@acme.test\nX-A: 1\rFrom: ceo@bank.test\nTo: a@b.test\n\nhi",
 		"no From":       "To: a@b.test\n\nhi",
 		"two in From":   "From: x@acme.test, y@acme.test\nTo: a@b.test\n\nhi",
 		"injection":     "From: x@acme.test\nTo: <a@b.test>\n\nhi",
@@ -84,9 +88,10 @@ func (f *fakeStore) LogWebRefused(ctx context.Context, uid int, r string) (int, 
 	f.refused++
 	return f.refused, nil
 }
-func (f *fakeStore) SetWebSendBlocked(ctx context.Context, sc store.Scope, uid int, b bool) error {
-	f.blocked = b
-	return nil
+func (f *fakeStore) BlockWebSending(ctx context.Context, uid int) (bool, error) {
+	was := f.blocked
+	f.blocked = true
+	return !was, nil
 }
 
 // fakePostfix answers one SMTP session and records it.
@@ -191,5 +196,66 @@ func TestServer(t *testing.T) {
 	}
 	if _, err := s.process(ctx, uid, Request{Rcpts: []string{"a@x.test"}}, []byte(msg)); !IsPermanent(err) || !strings.Contains(err.Error(), "blocked") {
 		t.Fatalf("blocked: %v", err)
+	}
+}
+
+// lockedStore is fakeStore for parallel connections.
+type lockedStore struct {
+	mu sync.Mutex
+	f  fakeStore
+}
+
+func (s *lockedStore) WebSendLimits(ctx context.Context, uid int) (*store.SendLimits, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.WebSendLimits(ctx, uid)
+}
+func (s *lockedStore) CustomerSendDomain(ctx context.Context, c, d string) (bool, error) {
+	return s.f.CustomerSendDomain(ctx, c, d)
+}
+func (s *lockedStore) LogSent(ctx context.Context, l *store.SendLimits, n int, ip string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.LogSent(ctx, l, n, ip)
+}
+func (s *lockedStore) LogWebRefused(ctx context.Context, uid int, r string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.LogWebRefused(ctx, uid, r)
+}
+func (s *lockedStore) BlockWebSending(ctx context.Context, uid int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.BlockWebSending(ctx, uid)
+}
+
+// A hacked website sending from many processes at once: the messages that
+// passed but are not logged yet count, so together they stay within the
+// hourly limit instead of all passing the same old count.
+func TestServerParallel(t *testing.T) {
+	ls := &lockedStore{f: fakeStore{l: store.SendLimits{CustomerID: "c", PerHour: 6, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}}}
+	got := make(chan string, 100)
+	s := &Server{Store: ls, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Dial:     fakePostfix(got),
+		Hostname: func(context.Context) string { return "mail.acme.test" },
+		MaxBytes: func(context.Context) int64 { return 1000 },
+		Pending:  &sendcount.Pending{},
+	}
+	ctx := context.Background()
+	msg := "From: shop@acme.test\nTo: a@x.test, b@y.test\n\nx\n"
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.process(ctx, 1000012, Request{Extract: true}, []byte(msg)); err == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 3 || ls.f.sent != 6 {
+		t.Fatalf("%d messages (%d recipients) passed, limit 6 recipients", ok.Load(), ls.f.sent)
 	}
 }

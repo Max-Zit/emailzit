@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "en büyük ileti 1–200 MB olmalıdır",
   "the mail host is not ready": "posta sunucusu hazır değil",
   "the mail server has no host name yet (Settings → Mail server)": "posta sunucusunun henüz bir ana bilgisayar adı yok (Ayarlar → Posta sunucusu)",
+  "the list limit is too large (use store.All for every row)": "liste sınırı çok büyük (tüm satırlar için store.All kullanın)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "posta kutusu dolu; daha fazla alan verin ve içe aktarmayı yeniden başlatın (kopyalananlar kalır)",
   "the message does not exist (any more)": "ileti (artık) yok",
   "the message is too big for the webmail; open it in a mail program": "ileti web posta için çok büyük; bir posta programında açın",

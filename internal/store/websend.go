@@ -28,19 +28,35 @@ func (s *Store) WebSendLimits(ctx context.Context, uid int) (*SendLimits, error)
 }
 
 // LogWebRefused records an attempt of a hosting account refused by a limit
-// and returns how many were refused for it in the last hour.
+// and returns how many were refused for it in the last hour since its mail
+// was last blocked or unblocked (refused_counted_from).
 func (s *Store) LogWebRefused(ctx context.Context, uid int, reason string) (int, error) {
 	if _, err := s.db.Exec(ctx, `INSERT INTO send_refused(web_uid, reason) VALUES($1,$2)`, uid, reason); err != nil {
 		return 0, err
 	}
 	var n int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM send_refused WHERE web_uid=$1 AND at > now() - interval '1 hour'`, uid).Scan(&n)
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM send_refused r JOIN customer_web_uids w ON w.uid = r.web_uid
+		WHERE r.web_uid=$1 AND r.at > now() - interval '1 hour' AND r.at > w.refused_counted_from`, uid).Scan(&n)
 	return n, err
+}
+
+// BlockWebSending blocks the mail of a hosting account (abuse). It returns
+// true only when it was not blocked yet, so the notice goes out once.
+func (s *Store) BlockWebSending(ctx context.Context, uid int) (bool, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE customer_web_uids SET send_blocked=true, refused_counted_from=now() WHERE uid=$1 AND NOT send_blocked`, uid)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SetWebSendBlocked blocks or allows mail from a hosting account.
 func (s *Store) SetWebSendBlocked(ctx context.Context, sc Scope, uid int, blocked bool) error {
-	tag, err := s.db.Exec(ctx, `UPDATE customer_web_uids SET send_blocked=$2 WHERE uid=$1 AND ($3 = '' OR customer_id::text = $3)`, uid, blocked, sc.CustomerID)
+	// a change starts the abuse counts afresh: an unblocked account is not
+	// blocked again by the attempts that led to the block
+	tag, err := s.db.Exec(ctx, `UPDATE customer_web_uids SET send_blocked=$2,
+			refused_counted_from = CASE WHEN send_blocked <> $2 THEN now() ELSE refused_counted_from END
+		WHERE uid=$1 AND ($3 = '' OR customer_id::text = $3)`, uid, blocked, sc.CustomerID)
 	if err != nil {
 		return err
 	}

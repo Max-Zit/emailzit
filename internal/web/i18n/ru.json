@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "самое большое письмо должно быть 1–200 МБ",
   "the mail host is not ready": "почтовый хост не готов",
   "the mail server has no host name yet (Settings → Mail server)": "у почтового сервера ещё нет имени хоста (Настройки → Почтовый сервер)",
+  "the list limit is too large (use store.All for every row)": "лимит списка слишком велик (для всех строк используйте store.All)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "ящик заполнен; выделите ему больше места и снова запустите импорт (скопированное остаётся)",
   "the message does not exist (any more)": "письма (больше) нет",
   "the message is too big for the webmail; open it in a mail program": "письмо слишком большое для веб-почты; откройте его в почтовой программе",

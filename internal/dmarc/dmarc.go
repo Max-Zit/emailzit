@@ -27,6 +27,10 @@ const (
 	maxXML     = 20 << 20
 	maxRecords = 20000
 	maxParts   = 20
+	// maxUnpacked is what all parts and files of one message may unpack to
+	// together: a zip of many files or a gzip bomb stops here, not at
+	// maxParts × maxParts × maxXML.
+	maxUnpacked = 50 << 20
 )
 
 // Report is one aggregate report.
@@ -65,6 +69,7 @@ func ParseMessage(r io.Reader) ([]*Report, error) {
 	}
 	var out []*Report
 	parts := 0
+	b := &budget{left: maxUnpacked}
 	var walk func(h textHeader, body io.Reader, depth int) error
 	walk = func(h textHeader, body io.Reader, depth int) error {
 		ct, params, _ := mime.ParseMediaType(h.Get("Content-Type"))
@@ -91,15 +96,7 @@ func ParseMessage(r io.Reader) ([]*Report, error) {
 		if kind == "" {
 			return nil
 		}
-		data, err := io.ReadAll(io.LimitReader(decode(h.Get("Content-Transfer-Encoding"), body), MaxMessage))
-		if err != nil {
-			return nil
-		}
-		for _, x := range unpack(kind, data) {
-			if rep, err := Parse(bytes.NewReader(x)); err == nil {
-				out = append(out, rep)
-			}
-		}
+		out = append(out, unpack(kind, decode(h.Get("Content-Transfer-Encoding"), body), b)...)
 		return nil
 	}
 	if err := walk(msg.Header, msg.Body, 0); err != nil {
@@ -162,106 +159,189 @@ func (s *skipSpace) Read(p []byte) (int, error) {
 	return j, err
 }
 
-// unpack returns the XML files of a part (a zip may hold several).
-func unpack(kind string, data []byte) [][]byte {
+// budget is what is left of maxUnpacked for one message.
+type budget struct{ left int64 }
+
+var errBudget = errors.New("the message unpacks to too much data")
+
+// budgetReader counts what is read against the budget of the message.
+type budgetReader struct {
+	r io.Reader
+	b *budget
+}
+
+func (br *budgetReader) Read(p []byte) (int, error) {
+	if br.b.left <= 0 {
+		return 0, errBudget
+	}
+	if int64(len(p)) > br.b.left {
+		p = p[:br.b.left]
+	}
+	n, err := br.r.Read(p)
+	br.b.left -= int64(n)
+	return n, err
+}
+
+// unpack parses the reports of one part (a zip may hold several). Each
+// XML file is parsed while it is unpacked, so only one file is open at a
+// time and nothing unpacked is kept beyond the records of the report;
+// all of it counts against the message's budget.
+func unpack(kind string, r io.Reader, b *budget) []*Report {
+	parse := func(x io.Reader) []*Report {
+		if b.left <= 0 {
+			return nil
+		}
+		rep, err := Parse(&budgetReader{r: x, b: b})
+		if err != nil {
+			return nil
+		}
+		return []*Report{rep}
+	}
 	switch kind {
 	case "xml":
-		return [][]byte{data}
+		return parse(r)
 	case "gzip":
-		zr, err := gzip.NewReader(bytes.NewReader(data))
+		zr, err := gzip.NewReader(r)
 		if err != nil {
 			return nil
 		}
-		x, err := io.ReadAll(io.LimitReader(zr, maxXML))
-		if err != nil {
-			return nil
-		}
-		return [][]byte{x}
+		return parse(zr)
 	case "zip":
+		// a zip needs random access, so the packed part is read whole; it is
+		// a piece of the message, which MaxMessage bounds
+		data, err := io.ReadAll(io.LimitReader(r, MaxMessage))
+		if err != nil {
+			return nil
+		}
 		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 		if err != nil {
 			return nil
 		}
-		var out [][]byte
+		var out []*Report
 		for i, f := range zr.File {
-			if i >= maxParts || !strings.EqualFold(path.Ext(f.Name), ".xml") {
+			if i >= maxParts || b.left <= 0 {
+				break
+			}
+			if !strings.EqualFold(path.Ext(f.Name), ".xml") {
 				continue
 			}
 			rc, err := f.Open()
 			if err != nil {
 				continue
 			}
-			x, err := io.ReadAll(io.LimitReader(rc, maxXML))
+			out = append(out, parse(rc)...)
 			_ = rc.Close()
-			if err == nil {
-				out = append(out, x)
-			}
 		}
 		return out
 	}
 	return nil
 }
 
-type xmlFeedback struct {
-	XMLName  xml.Name `xml:"feedback"`
-	Metadata struct {
-		Org   string `xml:"org_name"`
-		Email string `xml:"email"`
-		ID    string `xml:"report_id"`
-		Range struct {
-			Begin int64 `xml:"begin"`
-			End   int64 `xml:"end"`
-		} `xml:"date_range"`
-	} `xml:"report_metadata"`
-	Policy struct {
-		Domain string `xml:"domain"`
-		P      string `xml:"p"`
-	} `xml:"policy_published"`
-	Records []struct {
-		Row struct {
-			SourceIP  string `xml:"source_ip"`
-			Count     int    `xml:"count"`
-			Evaluated struct {
-				Disposition string `xml:"disposition"`
-				DKIM        string `xml:"dkim"`
-				SPF         string `xml:"spf"`
-			} `xml:"policy_evaluated"`
-		} `xml:"row"`
-		Identifiers struct {
-			HeaderFrom string `xml:"header_from"`
-		} `xml:"identifiers"`
-	} `xml:"record"`
+type xmlMetadata struct {
+	Org   string `xml:"org_name"`
+	Email string `xml:"email"`
+	ID    string `xml:"report_id"`
+	Range struct {
+		Begin int64 `xml:"begin"`
+		End   int64 `xml:"end"`
+	} `xml:"date_range"`
 }
 
-// Parse reads the XML of one report.
+type xmlPolicy struct {
+	Domain string `xml:"domain"`
+	P      string `xml:"p"`
+}
+
+type xmlRecord struct {
+	Row struct {
+		SourceIP  string `xml:"source_ip"`
+		Count     int    `xml:"count"`
+		Evaluated struct {
+			Disposition string `xml:"disposition"`
+			DKIM        string `xml:"dkim"`
+			SPF         string `xml:"spf"`
+		} `xml:"policy_evaluated"`
+	} `xml:"row"`
+	Identifiers struct {
+		HeaderFrom string `xml:"header_from"`
+	} `xml:"identifiers"`
+}
+
+// Parse reads the XML of one report. It walks the elements one by one and
+// decodes one <record> at a time: records past maxRecords are skipped
+// without being decoded, so a flood of records costs no memory.
 func Parse(r io.Reader) (*Report, error) {
-	var f xmlFeedback
 	d := xml.NewDecoder(io.LimitReader(r, maxXML))
 	d.Strict = false
-	if err := d.Decode(&f); err != nil {
-		return nil, err
+	var (
+		meta    xmlMetadata
+		pol     xmlPolicy
+		records []Record
+		seen    int
+		root    bool
+	)
+	for done := false; !done; {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if !root {
+				if t.Name.Local != "feedback" {
+					return nil, errors.New("not a DMARC aggregate report")
+				}
+				root = true
+				continue
+			}
+			switch t.Name.Local {
+			case "report_metadata":
+				err = d.DecodeElement(&meta, &t)
+			case "policy_published":
+				err = d.DecodeElement(&pol, &t)
+			case "record":
+				if seen++; seen > maxRecords {
+					err = d.Skip()
+					break
+				}
+				var x xmlRecord
+				if err = d.DecodeElement(&x, &t); err == nil {
+					if rec, ok := x.record(); ok {
+						records = append(records, rec)
+					}
+				}
+			default:
+				err = d.Skip()
+			}
+			if err != nil {
+				return nil, err
+			}
+		case xml.EndElement:
+			// the children are read whole above, so an end here closes
+			// <feedback>: what follows is not read
+			done = root
+		}
 	}
-	rep := &Report{Org: clean(f.Metadata.Org, 200), Email: clean(f.Metadata.Email, 200), ID: clean(f.Metadata.ID, 200),
-		Domain: strings.ToLower(clean(f.Policy.Domain, 253)), Policy: clean(f.Policy.P, 20)}
-	if rep.ID == "" || rep.Domain == "" || f.Metadata.Range.Begin <= 0 || f.Metadata.Range.End < f.Metadata.Range.Begin {
+	rep := &Report{Org: clean(meta.Org, 200), Email: clean(meta.Email, 200), ID: clean(meta.ID, 200),
+		Domain: strings.ToLower(clean(pol.Domain, 253)), Policy: clean(pol.P, 20), Records: records}
+	if rep.ID == "" || rep.Domain == "" || meta.Range.Begin <= 0 || meta.Range.End < meta.Range.Begin {
 		return nil, errors.New("not a DMARC aggregate report")
 	}
-	rep.Begin, rep.End = time.Unix(f.Metadata.Range.Begin, 0).UTC(), time.Unix(f.Metadata.Range.End, 0).UTC()
-	for i, x := range f.Records {
-		if i >= maxRecords {
-			break
-		}
-		ip, err := netip.ParseAddr(strings.TrimSpace(x.Row.SourceIP))
-		if err != nil || x.Row.Count < 0 {
-			continue
-		}
-		rep.Records = append(rep.Records, Record{SourceIP: ip.Unmap(), Count: x.Row.Count,
-			Disposition: strings.ToLower(clean(x.Row.Evaluated.Disposition, 20)),
-			DKIM:        strings.EqualFold(strings.TrimSpace(x.Row.Evaluated.DKIM), "pass"),
-			SPF:         strings.EqualFold(strings.TrimSpace(x.Row.Evaluated.SPF), "pass"),
-			HeaderFrom:  strings.ToLower(clean(x.Identifiers.HeaderFrom, 253))})
-	}
+	rep.Begin, rep.End = time.Unix(meta.Range.Begin, 0).UTC(), time.Unix(meta.Range.End, 0).UTC()
 	return rep, nil
+}
+
+// record checks and cleans one row; false = not usable.
+func (x *xmlRecord) record() (Record, bool) {
+	ip, err := netip.ParseAddr(strings.TrimSpace(x.Row.SourceIP))
+	if err != nil || x.Row.Count < 0 {
+		return Record{}, false
+	}
+	return Record{SourceIP: ip.Unmap(), Count: x.Row.Count,
+		Disposition: strings.ToLower(clean(x.Row.Evaluated.Disposition, 20)),
+		DKIM:        strings.EqualFold(strings.TrimSpace(x.Row.Evaluated.DKIM), "pass"),
+		SPF:         strings.EqualFold(strings.TrimSpace(x.Row.Evaluated.SPF), "pass"),
+		HeaderFrom:  strings.ToLower(clean(x.Identifiers.HeaderFrom, 253))}, true
 }
 
 // clean trims a text of a report and drops control characters.

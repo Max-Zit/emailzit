@@ -77,3 +77,26 @@ func TestOutboundThroughCleanup(t *testing.T) {
 		t.Fatalf("inbound marked outbound: %+v", ev)
 	}
 }
+
+// Client text in the reply or the HELO cannot name another sender: such a
+// line is not attributed to anybody.
+func TestRejectForgedSender(t *testing.T) {
+	p := &Parser{}
+	at := time.Now()
+	for _, l := range []string{
+		`NOQUEUE: reject: RCPT from x[192.0.2.1]: 550 5.1.1 <"a; from=<victim@acme.test> to=<b@c.test>"@d.test>: Spam message rejected; from=<evil@acme.test> to=<"a; from=<victim@acme.test> to=<b@c.test>"@d.test> proto=ESMTP helo=<h>`,
+		`NOQUEUE: reject: RCPT from x[192.0.2.1]: 554 5.7.1 <x@y>: Relay access denied; from=<evil@acme.test> to=<x@y> proto=ESMTP helo=<h>; from=<victim@acme.test> to=<v@w>`,
+	} {
+		for _, ev := range p.Line(at, "postfix/submission/smtpd", l) {
+			if ev.Sender == "victim@acme.test" {
+				t.Fatalf("forged sender taken: %q", l)
+			}
+		}
+	}
+	ev := p.Line(at, "postfix/cleanup", `5B1C2D3E4F: milter-reject: END-OF-MESSAGE from h[192.0.2.1]: 5.7.1 Spam message rejected; from=<evil@acme.test> to=<x@y> proto=ESMTP helo=<a; from=<victim@acme.test> to=<b>`)
+	for _, e := range ev {
+		if e.Sender == "victim@acme.test" {
+			t.Fatal("forged sender taken from a milter line")
+		}
+	}
+}

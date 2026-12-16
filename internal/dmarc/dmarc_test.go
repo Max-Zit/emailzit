@@ -78,3 +78,78 @@ func TestParseMessage(t *testing.T) {
 		t.Fatalf("plain message: %v", err)
 	}
 }
+
+// padded is a valid report padded with unknown elements to about size
+// bytes: the parser skips them, but they count as unpacked data.
+func padded(id string, size int) []byte {
+	var b bytes.Buffer
+	b.WriteString(strings.Replace(sampleXML, "</feedback>", "", 1))
+	b.WriteString("<record><row><source_ip>192.0.2.1</source_ip><count>1</count></row></record>")
+	pad := "<pad>" + strings.Repeat("x", 64<<10) + "</pad>\n"
+	for b.Len() < size {
+		b.WriteString(pad)
+	}
+	b.WriteString("</feedback>")
+	return bytes.Replace(b.Bytes(), []byte("1234567890"), []byte(id), 1)
+}
+
+// TestUnpackBudget: a zip of many big files stops at the budget of the
+// message instead of unpacking maxParts × maxXML.
+func TestUnpackBudget(t *testing.T) {
+	var zb bytes.Buffer
+	z := zip.NewWriter(&zb)
+	for i := 0; i < 6; i++ {
+		w, _ := z.Create("r" + string(rune('a'+i)) + ".xml")
+		_, _ = w.Write(padded(string(rune('a'+i)), 15<<20))
+	}
+	_ = z.Close()
+	b := &budget{left: maxUnpacked}
+	reps := unpack("zip", bytes.NewReader(zb.Bytes()), b)
+	// 3 × 15 MB fit into 50 MB, the 4th is cut off, the rest is not read
+	if len(reps) != 3 || b.left != 0 {
+		t.Fatalf("%d reports, %d bytes left", len(reps), b.left)
+	}
+	// through a whole message: the same
+	got, err := ParseMessage(strings.NewReader(message("application/zip", "r.zip", zb.Bytes())))
+	if err != nil || len(got) != 3 {
+		t.Fatalf("message: %d %v", len(got), err)
+	}
+}
+
+// TestGzipBomb: a small gzip that unpacks to a gigabyte is read only to
+// the limit and refused.
+func TestGzipBomb(t *testing.T) {
+	var gz bytes.Buffer
+	zw, _ := gzip.NewWriterLevel(&gz, gzip.BestSpeed)
+	_, _ = zw.Write([]byte("<feedback>"))
+	chunk := []byte("<pad>" + strings.Repeat("x", 1<<20) + "</pad>")
+	for i := 0; i < 1024; i++ {
+		_, _ = zw.Write(chunk)
+	}
+	_ = zw.Close()
+	b := &budget{left: maxUnpacked}
+	if reps := unpack("gzip", bytes.NewReader(gz.Bytes()), b); len(reps) != 0 {
+		t.Fatal("bomb parsed")
+	}
+	if read := maxUnpacked - b.left; read > maxXML {
+		t.Fatalf("%d bytes unpacked", read)
+	}
+	if _, err := ParseMessage(strings.NewReader(message("application/gzip", "r.xml.gz", gz.Bytes()))); err != ErrNoReport {
+		t.Fatal(err)
+	}
+}
+
+// TestRecordFlood: records past maxRecords are skipped, not decoded.
+func TestRecordFlood(t *testing.T) {
+	rec := "<record><row><source_ip>192.0.2.7</source_ip><count>1</count><policy_evaluated><dkim>pass</dkim></policy_evaluated></row></record>\n"
+	x := strings.Replace(sampleXML, "</feedback>", strings.Repeat(rec, 3*maxRecords)+"</feedback>", 1)
+	r, err := Parse(strings.NewReader(x))
+	if err != nil || len(r.Records) != maxRecords {
+		t.Fatalf("%v %v", err, r)
+	}
+	// the metadata may come after the records too
+	late := "<feedback>" + strings.Repeat(rec, 3) + sampleXML[strings.Index(sampleXML, "<report_metadata>"):]
+	if r, err := Parse(strings.NewReader(late)); err != nil || r.ID != "1234567890" || len(r.Records) != 5 {
+		t.Fatalf("late metadata: %v %+v", err, r)
+	}
+}

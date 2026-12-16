@@ -384,3 +384,34 @@ func TestDeliveryLogOnlyVerifiedDomains(t *testing.T) {
 		t.Errorf("staff see %d entries, want all 5", len(list))
 	}
 }
+
+// A list never cuts a limit down silently: too large is an error, All is
+// every row (the nightly mail backup lost every customer after the 500th).
+func TestListLimits(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	_, err := f.st.db.Exec(ctx, `INSERT INTO customers(id, name, package_id)
+		SELECT gen_random_uuid(), 'Bulk ' || i, $1 FROM generate_series(1, 600) i`, f.pkg.ID)
+	must(t, err)
+	if _, err := f.st.Customers(ctx, CustomerFilter{Limit: 501}); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("limit 501: %v", err)
+	}
+	if l, err := f.st.Customers(ctx, CustomerFilter{}); err != nil || len(l) != 200 {
+		t.Fatalf("default: %d %v", len(l), err)
+	}
+	if l, err := f.st.Customers(ctx, CustomerFilter{Limit: All}); err != nil || len(l) != 602 {
+		t.Fatalf("all: %d %v", len(l), err)
+	}
+	if _, err := f.st.Mailboxes(ctx, Staff, MailboxFilter{Limit: 100000}); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("mailboxes limit 100000: %v", err)
+	}
+	_, err = f.st.db.Exec(ctx, `INSERT INTO mailboxes(id, customer_id, domain_id, local_part, address, quota_mb, package_id)
+		SELECT gen_random_uuid(), $1, $2, 'u' || i, 'u' || i || '@b.test', 1, package_id FROM mailboxes, generate_series(1, 1100) i WHERE id = $3`, f.b.ID, f.db.ID, f.berta.ID)
+	must(t, err)
+	if l, err := f.st.Mailboxes(ctx, Staff, MailboxFilter{CustomerID: f.b.ID}); err != nil || len(l) != 1000 {
+		t.Fatalf("mailboxes default: %d %v", len(l), err)
+	}
+	if l, err := f.st.Mailboxes(ctx, Staff, MailboxFilter{CustomerID: f.b.ID, Limit: All}); err != nil || len(l) != 1101 {
+		t.Fatalf("mailboxes all: %d %v", len(l), err)
+	}
+}

@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "最大邮件必须为 1–200 MB",
   "the mail host is not ready": "邮件主机尚未就绪",
   "the mail server has no host name yet (Settings → Mail server)": "邮件服务器还没有主机名（设置 → 邮件服务器）",
+  "the list limit is too large (use store.All for every row)": "列表上限过大（如需所有行请使用 store.All）",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "邮箱已满；请增加空间后重新开始导入（已复制的会保留）",
   "the message does not exist (any more)": "邮件不存在（或已不存在）",
   "the message is too big for the webmail; open it in a mail program": "邮件对网页邮箱来说太大；请在邮件程序中打开",

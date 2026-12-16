@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "het grootste bericht moet 1–200 MB zijn",
   "the mail host is not ready": "de mailhost is niet klaar",
   "the mail server has no host name yet (Settings → Mail server)": "de mailserver heeft nog geen hostnaam (Instellingen → Mailserver)",
+  "the list limit is too large (use store.All for every row)": "de lijstlimiet is te groot (gebruik store.All voor alle rijen)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "de mailbox is vol; geef hem meer ruimte en start de import opnieuw (wat gekopieerd is, blijft)",
   "the message does not exist (any more)": "het bericht bestaat niet (meer)",
   "the message is too big for the webmail; open it in a mail program": "het bericht is te groot voor de webmail; open het in een mailprogramma",

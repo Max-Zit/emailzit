@@ -59,20 +59,28 @@ func (s *Store) LogSent(ctx context.Context, l *SendLimits, rcpts int, ip string
 }
 
 // LogRefused records an attempt refused by a limit and returns how many
-// were refused for the mailbox in the last hour.
+// were refused for the mailbox in the last hour since its sending was
+// last blocked or unblocked (spam_counted_from): a mailbox staff just
+// unblocked starts again from zero.
 func (s *Store) LogRefused(ctx context.Context, mailboxID, reason string) (int, error) {
 	if _, err := s.db.Exec(ctx, `INSERT INTO send_refused(mailbox_id, reason) VALUES($1,$2)`, mailboxID, reason); err != nil {
 		return 0, err
 	}
 	var n int
-	err := s.db.QueryRow(ctx, `SELECT count(*) FROM send_refused WHERE mailbox_id=$1 AND at > now() - interval '1 hour'`, mailboxID).Scan(&n)
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM send_refused r JOIN mailboxes m ON m.id = r.mailbox_id
+		WHERE r.mailbox_id=$1 AND r.at > now() - interval '1 hour' AND r.at > m.spam_counted_from`, mailboxID).Scan(&n)
 	return n, err
 }
 
-// BlockSending stops a mailbox from sending (abuse); staff lift it.
-func (s *Store) BlockSending(ctx context.Context, mailboxID string) error {
-	_, err := s.db.Exec(ctx, `UPDATE mailboxes SET send_blocked=true, spam_counted_from=now() WHERE id=$1`, mailboxID)
-	return err
+// BlockSending stops a mailbox from sending (abuse); staff lift it. It
+// returns true only when the mailbox was not blocked yet, so parallel
+// sessions that all cross the threshold notify once.
+func (s *Store) BlockSending(ctx context.Context, mailboxID string) (bool, error) {
+	tag, err := s.db.Exec(ctx, `UPDATE mailboxes SET send_blocked=true, spam_counted_from=now() WHERE id=$1 AND NOT send_blocked`, mailboxID)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // PurgeSendLog drops counts older than two days.

@@ -182,8 +182,8 @@ func (s *Service) Policy(ctx context.Context, domain string) *Policy {
 	}
 	e := s.cache[domain]
 	if e == nil {
-		if len(s.cache) > 50000 {
-			s.cache = map[string]*entry{}
+		if len(s.cache) >= maxCache {
+			s.evict()
 		}
 		e = &entry{}
 		s.cache[domain] = e
@@ -229,6 +229,39 @@ func (s *Service) Policy(ctx context.Context, domain string) *Policy {
 	p.ID, p.Fetched = id, now
 	e.pol = p
 	return p
+}
+
+// maxCache is how many domains the cache holds.
+const maxCache = 50000
+
+// evict makes room in the full cache (s.mu held). Domains without a policy
+// that is enforced are dropped first: they cost only a lookup to learn
+// again. An enforced policy is what protects mail against a downgrade
+// (RFC 8461 5.1: kept until it expires even if the record goes away), so
+// of those only the oldest one goes, and only when nothing else can.
+func (s *Service) evict() {
+	now := s.now()
+	var oldest string
+	var oldestAt time.Time
+	dropped := 0
+	for d, e := range s.cache {
+		if !e.mu.TryLock() {
+			continue // being looked up right now
+		}
+		p := e.pol
+		e.mu.Unlock()
+		if p == nil || p.Mode != "enforce" || now.Sub(p.Fetched) > p.MaxAge {
+			delete(s.cache, d)
+			dropped++
+			continue
+		}
+		if oldest == "" || p.Fetched.Before(oldestAt) {
+			oldest, oldestAt = d, p.Fetched
+		}
+	}
+	if dropped == 0 && oldest != "" {
+		delete(s.cache, oldest)
+	}
 }
 
 // recordID reads the id of "_mta-sts.<domain>" (ok false: no record).
@@ -311,7 +344,7 @@ const maxAge = 31557600 * time.Second
 // Parse reads a policy file.
 func Parse(b []byte) (*Policy, error) {
 	p := &Policy{}
-	var version bool
+	var version, age bool
 	for _, l := range strings.Split(string(b), "\n") {
 		k, v, ok := strings.Cut(strings.TrimRight(l, "\r"), ":")
 		if !ok {
@@ -329,6 +362,7 @@ func Parse(b []byte) (*Policy, error) {
 				return nil, errors.New("invalid max_age")
 			}
 			p.MaxAge = time.Duration(n) * time.Second
+			age = true
 		case "mx":
 			m := strings.ToLower(strings.TrimSuffix(v, "."))
 			host := strings.TrimPrefix(m, "*.")
@@ -345,6 +379,13 @@ func Parse(b []byte) (*Policy, error) {
 		return nil, errors.New("invalid mode")
 	case p.Mode != "none" && len(p.MX) == 0:
 		return nil, errors.New("no mx")
+	// max_age is required (RFC 8461 3.2). A policy without it, or with 0,
+	// would expire the moment it is cached and enforce nothing; only a
+	// policy withdrawing MTA-STS (mode none) may ask not to be kept.
+	case !age:
+		return nil, errors.New("no max_age")
+	case p.MaxAge == 0 && p.Mode != "none":
+		return nil, errors.New("max_age 0")
 	}
 	if p.MaxAge > maxAge {
 		p.MaxAge = maxAge

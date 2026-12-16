@@ -35,7 +35,12 @@ func TestOutboundSpamSenders(t *testing.T) {
 	if len(got) != 1 || got[0].MailboxID != f.ana.ID || got[0].Messages != 3 {
 		t.Fatalf("ana should be listed with 3 messages: %+v", got)
 	}
-	must(t, f.st.BlockSending(ctx, f.ana.ID))
+	if now, err := f.st.BlockSending(ctx, f.ana.ID); err != nil || !now {
+		t.Fatalf("block: %v %v", now, err)
+	}
+	if now, err := f.st.BlockSending(ctx, f.ana.ID); err != nil || now {
+		t.Fatalf("second block must say already blocked: %v %v", now, err)
+	}
 	got, err = f.st.OutboundSpamSenders(ctx, since, 3)
 	must(t, err)
 	if len(got) != 0 {
@@ -134,5 +139,42 @@ func TestReceivers(t *testing.T) {
 		if r.Domain == "a.test" {
 			t.Error("mail to a domain of this server is counted as outgoing")
 		}
+	}
+}
+
+// Refused attempts count towards the automatic block only since the last
+// block or unblock: staff lifting a block must not see it come back with
+// the next refused attempt.
+func TestRefusedCountsAfterUnblock(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	for i := 1; i <= 3; i++ {
+		if n, err := f.st.LogRefused(ctx, f.ana.ID, "per hour"); err != nil || n != i {
+			t.Fatalf("refused %d: %d %v", i, n, err)
+		}
+	}
+	if now, err := f.st.BlockSending(ctx, f.ana.ID); err != nil || !now {
+		t.Fatalf("block: %v %v", now, err)
+	}
+	must(t, f.st.UpdateMailbox(ctx, Staff, f.ana.ID, MailboxUpdate{QuotaMB: 1000, SendBlocked: false}))
+	if n, err := f.st.LogRefused(ctx, f.ana.ID, "per hour"); err != nil || n != 1 {
+		t.Fatalf("after the lift the count starts afresh: %d %v", n, err)
+	}
+
+	must(t, f.st.SetWebUIDs(ctx, f.a.ID, []int{1000012}))
+	for i := 1; i <= 3; i++ {
+		if n, err := f.st.LogWebRefused(ctx, 1000012, "per hour"); err != nil || n != i {
+			t.Fatalf("web refused %d: %d %v", i, n, err)
+		}
+	}
+	if now, err := f.st.BlockWebSending(ctx, 1000012); err != nil || !now {
+		t.Fatalf("web block: %v %v", now, err)
+	}
+	if now, err := f.st.BlockWebSending(ctx, 1000012); err != nil || now {
+		t.Fatalf("web block twice: %v %v", now, err)
+	}
+	must(t, f.st.SetWebSendBlocked(ctx, Staff, 1000012, false))
+	if n, err := f.st.LogWebRefused(ctx, 1000012, "per hour"); err != nil || n != 1 {
+		t.Fatalf("web: after the lift the count starts afresh: %d %v", n, err)
 	}
 }

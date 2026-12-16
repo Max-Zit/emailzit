@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "die größte Nachricht muss 1–200 MB sein",
   "the mail host is not ready": "der Mail-Host ist nicht bereit",
   "the mail server has no host name yet (Settings → Mail server)": "der Mailserver hat noch keinen Hostnamen (Einstellungen → Mailserver)",
+  "the list limit is too large (use store.All for every row)": "die Listengrenze ist zu groß (store.All für alle Zeilen verwenden)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "das Postfach ist voll; geben Sie ihm mehr Platz und starten Sie den Import erneut (Kopiertes bleibt)",
   "the message does not exist (any more)": "die Nachricht existiert nicht (mehr)",
   "the message is too big for the webmail; open it in a mail program": "die Nachricht ist zu groß für das Webmail; öffnen Sie sie in einem Mailprogramm",

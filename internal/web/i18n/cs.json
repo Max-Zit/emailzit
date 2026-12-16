@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "největší zpráva musí mít 1–200 MB",
   "the mail host is not ready": "poštovní hostitel není připraven",
   "the mail server has no host name yet (Settings → Mail server)": "poštovní server zatím nemá název hostitele (Nastavení → Poštovní server)",
+  "the list limit is too large (use store.All for every row)": "limit seznamu je příliš velký (pro všechny řádky použijte store.All)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "schránka je plná; dejte jí víc místa a spusťte import znovu (zkopírované zůstane)",
   "the message does not exist (any more)": "zpráva (už) neexistuje",
   "the message is too big for the webmail; open it in a mail program": "zpráva je pro webmail příliš velká; otevřete ji v poštovním programu",

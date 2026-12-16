@@ -1135,6 +1135,7 @@
   "the largest message must be 1–200 MB": "najveća poruka mora biti 1–200 MB",
   "the mail host is not ready": "mail server nije spreman",
   "the mail server has no host name yet (Settings → Mail server)": "mail server još nema ime (Podešavanja → Mail server)",
+  "the list limit is too large (use store.All for every row)": "ograničenje liste je preveliko (za sve redove koristite store.All)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "sanduče je puno; dodelite mu više prostora i ponovo pokrenite uvoz (kopirano ostaje)",
   "the message does not exist (any more)": "poruka ne postoji (više)",
   "the message is too big for the webmail; open it in a mail program": "poruka je prevelika za webmail; otvorite je u mail programu",

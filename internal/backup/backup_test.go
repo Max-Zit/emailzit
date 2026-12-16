@@ -1,8 +1,11 @@
 package backup
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -49,7 +52,7 @@ func TestCreateRestore(t *testing.T) {
 				gotDB = string(b)
 				return err
 			})
-			if err == nil {
+			if err == nil || gotDB != "" {
 				t.Fatalf("a cut file restored (%d bytes of database)", len(gotDB))
 			}
 		}
@@ -147,5 +150,79 @@ func TestRequiredFiles(t *testing.T) {
 		if requiredFiles[c.name] != c.required {
 			t.Errorf("%s: required = %v, want %v", c.name, requiredFiles[c.name], c.required)
 		}
+	}
+}
+
+// rawBackup writes an unencrypted backup with the given entries after the
+// manifest.
+func rawBackup(t *testing.T, files []string, entries map[string]string, order []string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	add := func(name, body string) {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(tw, body)
+	}
+	man, _ := json.Marshal(Manifest{Format: 1, Product: "EmailZit", ServerVersion: "0.13.0", Files: files})
+	add(manifestName, string(man))
+	for _, n := range order {
+		add(n, entries[n])
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+// A bad backup changes nothing: the database is restored only after every
+// entry was read and checked, so the old secret.key never meets the new
+// database (or the other way round).
+func TestRestoreAllOrNothing(t *testing.T) {
+	cases := map[string][]byte{
+		"bad entry": rawBackup(t, []string{"secret.key"}, map[string]string{databaseName: "DB", "files/secret.key": "NEW", "files/logs/x": "x"},
+			[]string{databaseName, "files/secret.key", "files/logs/x"}),
+		"file missing": rawBackup(t, []string{"secret.key", "tls/panel.key"}, map[string]string{databaseName: "DB", "files/secret.key": "NEW"},
+			[]string{databaseName, "files/secret.key"}),
+	}
+	good := rawBackup(t, []string{"secret.key"}, map[string]string{databaseName: "DB", "files/secret.key": "NEW"}, []string{databaseName, "files/secret.key"})
+	cases["cut off"] = good[:len(good)-6]
+	for name, b := range cases {
+		dst := t.TempDir()
+		_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD"), 0o600)
+		called := false
+		if _, err := Restore(context.Background(), bytes.NewReader(b), "", dst, func(context.Context, io.Reader) error { called = true; return nil }); err == nil {
+			t.Fatalf("%s: restored", name)
+		}
+		if called {
+			t.Fatalf("%s: database restored from a bad backup", name)
+		}
+		if k, _ := os.ReadFile(filepath.Join(dst, "secret.key")); string(k) != "OLD" {
+			t.Fatalf("%s: secret.key changed", name)
+		}
+		if left, _ := filepath.Glob(filepath.Join(dst, ".restore-*")); len(left) != 0 {
+			t.Fatalf("%s: staging left behind: %v", name, left)
+		}
+	}
+	// the database failing leaves the files as they were too
+	dst := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dst, "secret.key"), []byte("OLD"), 0o600)
+	if _, err := Restore(context.Background(), bytes.NewReader(good), "", dst, func(context.Context, io.Reader) error { return errors.New("db down") }); err == nil {
+		t.Fatal("database error not reported")
+	}
+	if k, _ := os.ReadFile(filepath.Join(dst, "secret.key")); string(k) != "OLD" {
+		t.Fatal("secret.key changed although the database failed")
+	}
+	var gotDB string
+	if _, err := Restore(context.Background(), bytes.NewReader(good), "", dst, func(_ context.Context, r io.Reader) error {
+		b, err := io.ReadAll(r)
+		gotDB = string(b)
+		return err
+	}); err != nil || gotDB != "DB" {
+		t.Fatalf("good backup: %v %q", err, gotDB)
+	}
+	if k, _ := os.ReadFile(filepath.Join(dst, "secret.key")); string(k) != "NEW" {
+		t.Fatal("secret.key not restored")
 	}
 }

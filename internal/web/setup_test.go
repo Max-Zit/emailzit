@@ -16,6 +16,7 @@ import (
 func TestSetupNeedsTheTokenAndRunsOnce(t *testing.T) {
 	ctx := context.Background()
 	s, st := testServer(t)
+	h := s.Handler() // once: Handler builds the route list, the requests below run in parallel
 	post := func(token, user string) int {
 		form := url.Values{"token": {token}, "username": {user}, "password": {"correct horse battery staple"},
 			"password2": {"correct horse battery staple"}}
@@ -24,7 +25,7 @@ func TestSetupNeedsTheTokenAndRunsOnce(t *testing.T) {
 		r.Header.Set("Origin", "http://example.com")
 		r.RemoteAddr = "127.0.0.1:1234"
 		w := httptest.NewRecorder()
-		s.Handler().ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 		return w.Code
 	}
 	// no token: no setup, whatever is sent

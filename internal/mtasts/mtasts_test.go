@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -18,10 +19,16 @@ func TestParse(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 	for _, bad := range []string{"mode: enforce\nmx: a.example\n", "version: STSv1\nmode: strict\nmx: a.example\n", "version: STSv1\nmode: enforce\n",
-		"version: STSv1\nmode: enforce\nmx: a.*.example\n", "version: STSv1\nmode: enforce\nmx: a.example\nmax_age: -1\n"} {
+		"version: STSv1\nmode: enforce\nmx: a.*.example\n", "version: STSv1\nmode: enforce\nmx: a.example\nmax_age: -1\n",
+		// max_age is required: without it the policy would expire at once
+		"version: STSv1\nmode: enforce\nmx: a.example\n", "version: STSv1\nmode: testing\nmx: a.example\nmax_age: 0\n"} {
 		if _, err := Parse([]byte(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+	// withdrawing MTA-STS may ask not to be kept
+	if p, err := Parse([]byte("version: STSv1\nmode: none\nmax_age: 0\n")); err != nil || p.Mode != "none" {
+		t.Fatalf("mode none, max_age 0: %v", err)
 	}
 }
 
@@ -98,4 +105,33 @@ func FuzzNetstring(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = readNetstring(bufio.NewReader(strings.NewReader(string(b))))
 	})
+}
+
+// A full cache drops domains without an enforced policy, not everything:
+// a flood of lookups must not wipe the policies that stop a downgrade.
+func TestCacheEviction(t *testing.T) {
+	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
+	s := &Service{AllowUID: -1, Now: func() time.Time { return now },
+		LookupTXT: func(context.Context, string) ([]string, error) { return nil, &net.DNSError{IsNotFound: true} }}
+	enforce := func(at time.Time) *entry {
+		return &entry{pol: &Policy{Mode: "enforce", MX: []string{"mx.example"}, MaxAge: 24 * time.Hour, Fetched: at}, checked: now}
+	}
+	s.cache = map[string]*entry{"secure.example": enforce(now.Add(-time.Hour)), "old.example": enforce(now.Add(-48 * time.Hour))}
+	for i := len(s.cache); i < maxCache; i++ {
+		s.cache[fmt.Sprintf("d%d.example", i)] = &entry{checked: now}
+	}
+	s.Policy(context.Background(), "new.example")
+	if _, ok := s.cache["secure.example"]; !ok || len(s.cache) != 2 {
+		t.Fatalf("after eviction: %d entries, enforced kept %v", len(s.cache), ok)
+	}
+	// only enforced policies: just the oldest goes
+	s.cache = map[string]*entry{}
+	for i := 0; i < maxCache; i++ {
+		s.cache[fmt.Sprintf("d%d.example", i)] = enforce(now.Add(-time.Duration(i%1000+1) * time.Minute))
+	}
+	s.cache["d999.example"].pol.Fetched = now.Add(-20 * time.Hour)
+	s.Policy(context.Background(), "new.example")
+	if _, ok := s.cache["d999.example"]; ok || len(s.cache) != maxCache {
+		t.Fatalf("%d entries, oldest kept %v", len(s.cache), ok)
+	}
 }

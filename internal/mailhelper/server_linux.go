@@ -223,7 +223,7 @@ func (s *Server) do(ctx context.Context, r Request) error {
 
 // apply writes the configuration, checks it and reloads; on any error the
 // previous files are put back (undo).
-func (s *Server) apply(ctx context.Context, r Request) error {
+func (s *Server) apply(ctx context.Context, r Request) (err error) {
 	host := r.Hostname
 	if host == "" {
 		h, _ := os.Hostname()
@@ -238,7 +238,13 @@ func (s *Server) apply(ctx context.Context, r Request) error {
 		relay, relayUser, relayPass = s.Relay, "", ""
 	}
 	if relayUser == "" {
-		_ = os.Remove(mailconf.RelayPasswordFile)
+		// the old login goes only once the configuration without it is in
+		// place: a change that fails leaves the previous one working
+		defer func() {
+			if err == nil {
+				_ = os.Remove(mailconf.RelayPasswordFile)
+			}
+		}()
 	}
 	clam := s.clamAV(ctx, r)
 	s.extraSignatures(ctx, clam && r.ExtraSignatures)
@@ -383,20 +389,35 @@ func (s *Server) restore(old map[string][]byte, files []mailconf.File) {
 	}
 }
 
+// writeFile replaces a file by a rename. The temporary file gets a random
+// name and is created new (O_EXCL never follows a link), and its mode is set
+// on the open file: a link planted under a fixed temporary name could
+// otherwise make root write or chmod any file.
 func writeFile(path string, b []byte, mode os.FileMode) error {
 	// #nosec G301 -- configuration directories of the mail software
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".emailzit-new"
 	// #nosec G703 -- fixed configuration paths; domain and selector names are validated
-	if err := os.WriteFile(tmp, b, mode); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".emailzit-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
+	tmp := f.Name()
+	_, werr := f.Write(b)
+	if err := f.Chmod(mode); werr == nil {
+		werr = err
 	}
-	return os.Rename(tmp, path)
+	if err := f.Close(); werr == nil {
+		werr = err
+	}
+	if werr == nil {
+		werr = os.Rename(tmp, path)
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+	}
+	return werr
 }
 
 func groupID(name string) int {
@@ -454,7 +475,7 @@ func (s *Server) customerDir(ctx context.Context, r Request) error {
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chown(dir, r.UID, r.UID); err != nil {
+	if err := os.Lchown(dir, r.UID, r.UID); err != nil {
 		_ = os.Remove(dir)
 		return err
 	}
@@ -606,6 +627,7 @@ func (s *Server) Start(ctx context.Context, r Request) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.migrateHelperState()
 	if err := s.syncPublicCert(); err != nil {
 		s.Log.Warn("certificate for the panel's public listener", "err", err)
 	}
@@ -764,8 +786,7 @@ func (s *Server) setSelector(domain, selector string) error {
 	if selector != "" {
 		lines = append(lines, domain+" "+selector)
 	} else {
-		keys, _ := filepath.Glob(filepath.Join(mailconf.RspamdDKIM, domain+".*.key"))
-		for _, k := range keys {
+		for _, k := range domainKeys(mailconf.RspamdDKIM, domain) {
 			_ = os.Remove(k)
 		}
 	}
@@ -774,6 +795,28 @@ func (s *Server) setSelector(domain, selector string) error {
 		content += "\n"
 	}
 	return writeFile(mailconf.RspamdDKIMMap, []byte(content), 0o644)
+}
+
+// domainKeys lists the DKIM keys of exactly this domain in dir:
+// <domain>.<selector>.key with a selector as the helper accepts it. A
+// pattern like <domain>.*.key would also take another customer's keys
+// (example.com.au.s1.key for example.com).
+func domainKeys(dir, domain string) []string {
+	list, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var keys []string
+	for _, e := range list {
+		sel, ok := strings.CutPrefix(e.Name(), domain+".")
+		if !ok {
+			continue
+		}
+		if sel, ok = strings.CutSuffix(sel, ".key"); ok && selRE.MatchString(sel) {
+			keys = append(keys, filepath.Join(dir, e.Name()))
+		}
+	}
+	return keys
 }
 
 // PeerUID is the user ID of the process on the other end of a Unix socket.
@@ -954,30 +997,50 @@ func (s *Server) queueOp(ctx context.Context, r Request) error {
 // installCert puts a new certificate for Postfix and Dovecot in place and
 // reloads them; on a failed reload the old files come back.
 func (s *Server) installCert(ctx context.Context, r Request) error {
+	files := []struct {
+		path string
+		b    []byte
+		mode os.FileMode
+	}{{s.KeyFile, []byte(r.Key), 0o600}, {s.CertFile, []byte(r.Chain), 0o644}}
 	old := map[string][]byte{}
-	for _, p := range []string{s.CertFile, s.KeyFile} {
-		if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- the fixed certificate paths of the helper
-			old[p] = b
+	for _, f := range files {
+		if b, err := os.ReadFile(f.path); err == nil { // #nosec G304 -- the fixed certificate paths of the helper
+			old[f.path] = b
 		}
 	}
-	if err := writeFile(s.KeyFile, []byte(r.Key), 0o600); err != nil {
-		return err
+	// key and chain belong together: what was there before comes back
+	// whole (each file with its own mode), and a first install leaves
+	// nothing half-written behind
+	restore := func() {
+		for _, f := range files {
+			if b, ok := old[f.path]; ok {
+				_ = writeFile(f.path, b, f.mode)
+			} else {
+				_ = os.Remove(f.path)
+			}
+		}
 	}
-	if err := writeFile(s.CertFile, []byte(r.Chain), 0o644); err != nil {
-		return err
+	for _, f := range files {
+		if err := writeFile(f.path, f.b, f.mode); err != nil {
+			restore()
+			return err
+		}
 	}
 	for _, svc := range []string{"postfix", "dovecot"} {
 		if out, err := s.Run(ctx, "systemctl", "reload-or-restart", svc); err != nil {
-			for p, b := range old {
-				_ = writeFile(p, b, 0o600)
+			restore()
+			// both: postfix may have loaded the new pair already
+			for _, svc := range []string{"postfix", "dovecot"} {
+				_, _ = s.Run(ctx, "systemctl", "reload-or-restart", svc)
 			}
-			_, _ = s.Run(ctx, "systemctl", "reload-or-restart", svc)
 			return fmt.Errorf("%s: %s", svc, firstLine(out, err))
 		}
 	}
 	if err := s.syncPublicCert(); err != nil {
 		s.Log.Warn("certificate for the panel's public listener", "err", err)
 	}
+	// HostZit's nginx serves the same files for autoconfig and MTA-STS
+	s.reloadNginxCert(ctx)
 	return nil
 }
 

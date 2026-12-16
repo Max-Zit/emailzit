@@ -8,12 +8,10 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -32,24 +30,17 @@ func (s *Server) export(ctx context.Context, r Request) (*ExportResult, error) {
 	if err := s.DB.QueryRow(ctx, `SELECT count(*) FROM customers WHERE id=$1`, r.Customer).Scan(&n); err != nil || n != 1 {
 		return nil, errors.New("unknown customer")
 	}
-	dir := filepath.Join(ExportDir, r.Customer)
-	for _, d := range []string{ExportDir, dir} {
-		if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		st, err := os.Lstat(d)
-		if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("%s is not a directory", d)
-		}
-		if err := os.Chown(d, s.AllowUID, -1); err != nil {
-			return nil, err
-		}
+	dir, err := openExportDir(ExportDir, r.Customer, s.AllowUID)
+	if err != nil {
+		return nil, err
 	}
-	final := filepath.Join(dir, r.Name+".tar.gz")
+	defer dir.Close()
+	final := r.Name + ".tar.gz"
 	part := final + ".part"
-	_ = os.Remove(part)
-	// #nosec G304 -- name validated (digits and a dash), directory checked above
-	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	_ = removeAt(dir, part)
+	// a new file in the handle of the checked directory: neither a link
+	// planted as the file nor one swapped in for the directory is followed
+	f, err := createAt(dir, part, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +48,7 @@ func (s *Server) export(ctx context.Context, r Request) (*ExportResult, error) {
 	defer func() {
 		if !ok {
 			_ = f.Close()
-			_ = os.Remove(part)
+			_ = removeAt(dir, part)
 		}
 	}()
 	zw := gzip.NewWriter(f)
@@ -139,7 +130,7 @@ func (s *Server) export(ctx context.Context, r Request) (*ExportResult, error) {
 	if err := f.Close(); err != nil {
 		return nil, err
 	}
-	if err := os.Rename(part, final); err != nil {
+	if err := renameAt(dir, part, final); err != nil {
 		return nil, err
 	}
 	ok = true
@@ -148,12 +139,39 @@ func (s *Server) export(ctx context.Context, r Request) (*ExportResult, error) {
 	return res, nil
 }
 
+// openExportDir opens (and creates) base/<customer> for the panel user
+// (uid). Both directories belong to that user, so both are opened without
+// following a link and handed over by handle: a chown by path after a check
+// could be turned towards any file of the system (/etc/shadow) by swapping
+// the directory for a link in between.
+func openExportDir(base, customer string, uid int) (*os.File, error) {
+	if !uuidRE.MatchString(customer) {
+		return nil, errors.New("invalid customer")
+	}
+	parent, err := openDir(filepath.Dir(base))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	top, err := ensureDirAt(parent, filepath.Base(base), 0o700, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer top.Close()
+	return ensureDirAt(top, customer, 0o700, uid)
+}
+
 // pruneExports keeps the newest exports of a customer.
-func pruneExports(dir string) {
-	names, _ := filepath.Glob(filepath.Join(dir, "*.tar.gz"))
-	sort.Strings(names) // names are times: oldest first
+func pruneExports(dir *os.File) {
+	all, _ := namesAt(dir) // sorted; names are times: oldest first
+	var names []string
+	for _, n := range all {
+		if strings.HasSuffix(n, ".tar.gz") {
+			names = append(names, n)
+		}
+	}
 	for len(names) > keepExports {
-		_ = os.Remove(names[0])
+		_ = removeAt(dir, names[0])
 		names = names[1:]
 	}
 }

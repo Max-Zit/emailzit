@@ -23,10 +23,12 @@ import (
 const (
 	resolvConf = "/etc/resolv.conf"
 	// the server's own resolv.conf before EmailZit replaced it: a copy of
-	// the file, or the target of the symbolic link
-	resolvSaved    = "/var/lib/emailzit/resolv.conf.orig"
-	resolvSavedLnk = "/var/lib/emailzit/resolv.conf.link"
-	resolvOurs     = "# EmailZit: the local resolver (Unbound); the original is saved in /var/lib/emailzit/resolv.conf.*\nnameserver 127.0.0.1\noptions edns0 trust-ad\n"
+	// the file, or the target of the symbolic link. Root's own directory:
+	// in the panel's directory (earlier versions) the panel user could choose
+	// what becomes the server's resolv.conf.
+	resolvSaved    = helperStateDir + "/resolv.conf.orig"
+	resolvSavedLnk = helperStateDir + "/resolv.conf.link"
+	resolvOurs     = "# EmailZit: the local resolver (Unbound); the original is saved in " + helperStateDir + "/resolv.conf.*\nnameserver 127.0.0.1\noptions edns0 trust-ad\n"
 	postfixResolv  = "/var/spool/postfix/etc/resolv.conf"
 )
 
@@ -149,7 +151,7 @@ func (s *Server) useSystemResolver(ctx context.Context, on bool) {
 			s.Log.Warn("the local resolver does not answer; the server keeps its DNS servers (no DANE)")
 			return
 		}
-		if err := os.MkdirAll(filepath.Dir(resolvSaved), 0o755); err != nil { // #nosec G301 -- /var/lib/emailzit exists already
+		if err := ensureStateDir(helperStateDir); err != nil {
 			s.Log.Warn("resolver", "err", err)
 			return
 		}
@@ -310,4 +312,37 @@ func (s *Server) keepUnbound(ctx context.Context) {
 			s.Log.Warn("local resolver", "err", err)
 		}
 	}
+}
+
+// legacyDataDir is where earlier versions kept the helper's files: the
+// panel's own directory.
+const legacyDataDir = "/var/lib/emailzit"
+
+// migrateHelperState moves the saved resolv.conf of an earlier version into
+// helperStateDir, but only while it is still the helper's own file (the
+// panel user could have planted one); the Sanesecurity downloads are
+// simply fetched again.
+func (s *Server) migrateHelperState() {
+	if err := ensureStateDir(helperStateDir); err != nil {
+		s.Log.Error("the helper's state directory", "err", err)
+		return
+	}
+	for _, p := range []string{resolvSaved, resolvSavedLnk} {
+		old := filepath.Join(legacyDataDir, filepath.Base(p))
+		if _, err := os.Lstat(old); err != nil {
+			continue
+		}
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			b, err := trustedLegacyFile(old, 64<<10)
+			if err != nil {
+				s.Log.Warn("a saved resolv.conf in the panel's directory was not written by the helper and is not used", "file", old, "err", err)
+			} else if err := writeFile(p, b, 0o644); err != nil {
+				s.Log.Warn("moving the saved resolv.conf", "err", err)
+				continue
+			}
+		}
+		_ = os.Remove(old) // the name only, even when it is a link
+	}
+	// os.RemoveAll does not follow links
+	_ = os.RemoveAll(filepath.Join(legacyDataDir, "sanesecurity"))
 }

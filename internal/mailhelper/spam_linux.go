@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 
 	"github.com/max-zit/emailzit/internal/mailconf"
 	"github.com/max-zit/emailzit/internal/sieve"
@@ -75,25 +72,18 @@ func (s *Server) writeSpamScript(customer, home string, uid int, script string) 
 	if len(parts) != 2 || !domainRE.MatchString(parts[0]) || !localRE.MatchString(parts[1]) {
 		return errors.New("unexpected mail home")
 	}
-	if err := ownedDir(base, uid, false); err != nil {
+	dir, err := mailDirs(s.VMail, customer, append(parts, filepath.Dir(mailconf.MailboxSpamSieve)), uid)
+	if err != nil {
 		return err
 	}
-	dir := base
-	for _, p := range append(parts, filepath.Dir(mailconf.MailboxSpamSieve)) {
-		dir = filepath.Join(dir, p)
-		if err := ownedDir(dir, uid, true); err != nil {
-			return err
-		}
-	}
-	path := filepath.Join(dir, filepath.Base(mailconf.MailboxSpamSieve))
-	// #nosec G304 -- path built from the validated customer, domain and local part; only compared
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, []byte(script)) {
+	defer dir.Close()
+	name := filepath.Base(mailconf.MailboxSpamSieve)
+	if old, err := readAt(dir, name, 1<<20); err == nil && bytes.Equal(old, []byte(script)) {
 		return nil
 	}
-	tmp := path + ".tmp"
-	_ = os.Remove(tmp)
-	// #nosec G304 -- see above; O_EXCL|O_NOFOLLOW in a directory checked to be the mailbox user's
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	tmp := name + ".tmp"
+	_ = removeAt(dir, tmp)
+	f, err := createAt(dir, tmp, 0o600)
 	if err != nil {
 		return err
 	}
@@ -105,27 +95,8 @@ func (s *Server) writeSpamScript(customer, home string, uid int, script string) 
 		werr = err
 	}
 	if werr != nil {
-		_ = os.Remove(tmp)
+		_ = removeAt(dir, tmp)
 		return werr
 	}
-	return os.Rename(tmp, path)
-}
-
-// ownedDir checks (and with create, makes) a directory owned by uid.
-func ownedDir(dir string, uid int, create bool) error {
-	st, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) && create {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return err
-		}
-		return os.Chown(dir, uid, uid)
-	}
-	if err != nil {
-		return err
-	}
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	if !ok || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || int(sys.Uid) != uid {
-		return fmt.Errorf("%s is not a directory of the mailbox's user", dir)
-	}
-	return nil
+	return renameAt(dir, tmp, name)
 }

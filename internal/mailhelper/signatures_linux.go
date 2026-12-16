@@ -38,7 +38,9 @@ var SaneFiles = []string{
 var saneMirrors = []string{"https://mirror.rollernet.us/sanesecurity/", "https://ftp.swin.edu.au/sanesecurity/"}
 
 const (
-	saneDir      = "/var/lib/emailzit/sanesecurity"
+	// root's own: in the panel's directory a file could be swapped
+	// between the signature check (gpgv) and the move to ClamAV
+	saneDir      = helperStateDir + "/sanesecurity"
 	clamDBDir    = "/var/lib/clamav"
 	saneInterval = 6 * time.Hour
 	saneMaxSize  = 64 << 20
@@ -70,7 +72,11 @@ func (s *Server) updateSignatures(ctx context.Context) {
 	if fi, err := os.Stat(stamp); err == nil && time.Since(fi.ModTime()) < saneInterval {
 		return
 	}
-	if err := os.MkdirAll(saneDir, 0o750); err != nil {
+	if err := ensureStateDir(helperStateDir); err != nil {
+		s.Log.Warn("signatures", "err", err)
+		return
+	}
+	if err := os.MkdirAll(saneDir, 0o700); err != nil {
 		s.Log.Warn("signatures", "err", err)
 		return
 	}

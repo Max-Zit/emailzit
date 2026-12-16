@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"mime"
 	"os"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -28,14 +26,19 @@ func (s *Server) notice(ctx context.Context, r Request) error {
 	if i := strings.IndexByte(customer, '/'); i > 0 {
 		customer = customer[:i]
 	}
-	if err := s.prepareMaildir(customer, home, uid); err != nil {
+	md, err := s.prepareMaildir(customer, home, uid)
+	if err != nil {
 		return err
 	}
-	dir := filepath.Join(home, "Maildir")
-	for _, sub := range []string{"tmp", "new", "cur"} {
-		if err := ownedDir(filepath.Join(dir, sub), uid, true); err != nil {
+	defer md.Close()
+	sub := map[string]*os.File{}
+	for _, n := range []string{"tmp", "new", "cur"} {
+		d, err := mailDirAt(md, n, uid, true)
+		if err != nil {
 			return err
 		}
+		defer d.Close()
+		sub[n] = d
 	}
 	host, _ := os.Hostname()
 	b := make([]byte, 8)
@@ -50,9 +53,8 @@ func (s *Server) notice(ctx context.Context, r Request) error {
 		"Auto-Submitted: auto-generated\r\n" +
 		"MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n" +
 		strings.ReplaceAll(r.Body, "\n", "\r\n") + "\r\n"
-	tmp := filepath.Join(dir, "tmp", name)
-	// #nosec G304 -- a new file in the mailbox user's own tmp directory (checked above)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	// through the handles of the checked directories, never their paths
+	f, err := createAt(sub["tmp"], name, 0o600)
 	if err != nil {
 		return err
 	}
@@ -64,10 +66,10 @@ func (s *Server) notice(ctx context.Context, r Request) error {
 		werr = err
 	}
 	if werr != nil {
-		_ = os.Remove(tmp)
+		_ = removeAt(sub["tmp"], name)
 		return werr
 	}
-	return os.Rename(tmp, filepath.Join(dir, "new", name))
+	return renameBetween(sub["tmp"], sub["new"], name)
 }
 
 func (s *Server) nginxHostOr(fallback string) string {

@@ -174,3 +174,21 @@ func TestRunNeedsAgreement(t *testing.T) {
 		t.Fatal("nothing may be asked without the agreement")
 	}
 }
+
+// The client an administrator's directory URL is used with never reaches
+// the server itself or the local network, also not through a redirect.
+func TestSafeHTTPClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("secret")) }))
+	defer srv.Close()
+	if _, err := SafeHTTPClient().Get(srv.URL); err == nil || !strings.Contains(err.Error(), "not a public address") {
+		t.Fatalf("loopback reached: %v", err)
+	}
+	for _, a := range []string{"10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "fd00::1", "::1", "127.0.0.1"} {
+		if PublicAddr(netip.MustParseAddr(a)) {
+			t.Errorf("%s counted as public", a)
+		}
+	}
+	if !PublicAddr(netip.MustParseAddr("203.0.113.5")) || !PublicAddr(netip.MustParseAddr("2001:db8::1")) {
+		t.Error("public address refused")
+	}
+}

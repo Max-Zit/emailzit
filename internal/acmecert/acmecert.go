@@ -19,11 +19,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -551,4 +553,40 @@ func ErrText(err error) string {
 		return ""
 	}
 	return shortErr(err)
+}
+
+// SafeHTTPClient talks only to public addresses and follows no redirects.
+// The directory URL can be chosen by an administrator, and the directory
+// names further URLs itself: without this check the panel could be made to
+// ask the server's own or the local network's services and show their
+// answers as errors. The address is checked at connect time, after DNS, so
+// a name that resolves differently later is caught as well.
+func SafeHTTPClient() *http.Client {
+	d := &net.Dialer{Timeout: 15 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(host)
+		if err != nil {
+			return err
+		}
+		if !PublicAddr(ip) {
+			return fmt.Errorf("refusing to connect to %s: not a public address", ip)
+		}
+		return nil
+	}}
+	tr := &http.Transport{Proxy: nil, DialContext: d.DialContext, TLSHandshakeTimeout: 15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second, MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second}
+	return &http.Client{Transport: tr, Timeout: 60 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("the certificate authority redirected; not followed")
+		}}
+}
+
+// PublicAddr reports whether an address is on the public internet.
+func PublicAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() &&
+		!netip.MustParsePrefix("100.64.0.0/10").Contains(ip) && !netip.MustParsePrefix("fc00::/7").Contains(ip)
 }

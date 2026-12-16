@@ -56,6 +56,7 @@ func (p *publicPorts) watch(ctx context.Context, srv *web.Server, fallback tls.C
 			for _, hs := range p.servers {
 				_ = hs.Close()
 			}
+			srv.SetPublic80(false)
 			p.servers = nil
 			log.Info("public web ports handed over to " + why)
 		case why == "" && len(p.servers) == 0:
@@ -108,6 +109,9 @@ func listenPublic(srv *web.Server, fallback tls.Certificate, panelAddr string, l
 		}
 		go func() { _ = hs.Serve(ln) }()
 		out = append(out, hs)
+		if !l.tls {
+			srv.SetPublic80(true) // the certificate authority can ask here
+		}
 		log.Info("listening", "listener", "public (autoconfig, Autodiscover, MTA-STS)", "addr", l.addr)
 	}
 	return out

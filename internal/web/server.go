@@ -449,11 +449,15 @@ func (s *Server) Handler() http.Handler {
 	for _, p := range []string{"/.well-known/autoconfig/", "/.well-known/mta-sts.txt", "/mail/config-v1.1.xml", "/autodiscover/", "/Autodiscover/"} {
 		top.Handle(p, auto)
 	}
-	// the certificate authority asks here through HostZit's nginx
-	top.Handle(acmecert.ChallengePrefix, s.acmeChallenge())
 	top.HandleFunc("GET /robots.txt", robotsTxt)
 	top.Handle("/", s.csrf(s.loadMailSession(s.loadSession(mux))))
-	return s.secure(s.aclCheck(s.MgmtACL, top))
+	// The certificate authority asks for its challenges here through
+	// HostZit's nginx. That path is outside the panel's address list: it
+	// answers nothing but the tokens of an order being run.
+	outer := http.NewServeMux()
+	outer.Handle(acmecert.ChallengePrefix, s.acmeChallenge())
+	outer.Handle("/", s.aclCheck(s.MgmtACL, top))
+	return s.secure(outer)
 }
 
 // robotsTxt keeps the panel, the webmail and the sign-in pages out of search

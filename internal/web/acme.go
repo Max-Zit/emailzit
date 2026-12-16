@@ -81,6 +81,10 @@ type acmeState struct {
 	Mine       func() []netip.Addr
 	// Install replaces the root helper's "cert" action (tests).
 	Install func(ctx context.Context, chain, key string) error
+	// Port80 replaces the look at who holds port 80 (tests).
+	Port80 func() (holder string, viaNginx bool)
+	// public80 is set while the panel itself listens on port 80.
+	public80 atomic.Bool
 }
 
 func (s *Server) acmeSettings(ctx context.Context) ACMESettings {
@@ -97,6 +101,9 @@ func (s *Server) acmeChallenge() http.Handler { return &s.acme.challenges }
 // this panel does (or HostZit's nginx, which passes the challenges on),
 // otherwise the program that holds the port and cannot be asked.
 func (s *Server) port80Holder() (holder string, viaNginx bool) {
+	if s.acme.Port80 != nil {
+		return s.acme.Port80()
+	}
 	if s.PublicWeb == "off" {
 		return "nobody (public web ports are switched off)", false
 	}
@@ -113,8 +120,14 @@ func (s *Server) port80Holder() (holder string, viaNginx bool) {
 		}
 		return p, false
 	}
+	if !s.acme.public80.Load() {
+		return "nobody (EmailZit could not open port 80; the server log says why)", false
+	}
 	return "", false
 }
+
+// SetPublic80 tells whether the panel itself listens on port 80 now.
+func (s *Server) SetPublic80(on bool) { s.acme.public80.Store(on) }
 
 // acmeWanted works out the names the certificate should hold now.
 func (s *Server) acmeWanted(ctx context.Context) (names []string, skipped []acmecert.Skipped, err error) {
@@ -228,16 +241,26 @@ func (s *Server) RunACME(ctx context.Context) {
 // acmeOnce runs one round: decides and, when due (or forced), orders and
 // installs. It returns whether a new certificate was installed.
 func (s *Server) acmeOnce(ctx context.Context, force bool) (bool, error) {
+	return s.acmeRound(ctx, force, false)
+}
+
+// acmeRound is one round. With wait it queues behind a running round (a
+// save on the page must not be lost); without, a busy round answers at once.
+// The settings are read only once the round holds the lock, so it always
+// works with what the administrator saved last.
+func (s *Server) acmeRound(ctx context.Context, force, wait bool) (bool, error) {
+	if wait {
+		s.acme.mu.Lock()
+	} else if !s.acme.mu.TryLock() {
+		return false, errors.New("an order is already running")
+	}
+	defer s.acme.mu.Unlock()
+	s.acme.running.Store(true)
+	defer s.acme.running.Store(false)
 	a := s.acmeSettings(ctx)
 	if !a.On || !a.Agreed {
 		return false, nil
 	}
-	if !s.acme.running.CompareAndSwap(false, true) {
-		return false, errors.New("an order is already running")
-	}
-	defer s.acme.running.Store(false)
-	s.acme.mu.Lock()
-	defer s.acme.mu.Unlock()
 
 	if holder, _ := s.port80Holder(); holder != "" {
 		return false, s.acmeFailed(ctx, a, "port 80 is held by "+holder+"; EmailZit cannot answer the certificate authority there", false)
@@ -257,8 +280,12 @@ func (s *Server) acmeOnce(ctx context.Context, force bool) (bool, error) {
 	}
 	due, _ := acmeDue(a, cur, want, now)
 	if !due && !force {
-		// keep the names that are left out up to date for the page
-		return false, s.store.SetSetting(ctx, settingACME, a)
+		// keep the names that are left out up to date for the page; an
+		// old error that was not a real try (port 80, DNS) is over now
+		if a.Failures == 0 {
+			a.LastErr = ""
+		}
+		return false, s.acmeStore(ctx, a)
 	}
 	acct := acmecert.Account{URL: a.AccountURL, Directory: a.AccountDir}
 	if a.AccountKey != "" {
@@ -273,7 +300,7 @@ func (s *Server) acmeOnce(ctx context.Context, force bool) (bool, error) {
 	defer cancel()
 	a.LastTry = now
 	res, err := acmecert.Run(octx, acmecert.Order{Directory: a.DirectoryURL(), Email: a.Email, Agreed: a.Agreed, Account: acct,
-		Names: want, Challenges: &s.acme.challenges, HTTPClient: s.acme.HTTPClient, UserAgent: "EmailZit/" + s.Version})
+		Names: want, Challenges: &s.acme.challenges, HTTPClient: s.acmeHTTP(), UserAgent: "EmailZit/" + s.Version})
 	if res != nil && res.Account.Key != "" {
 		a.AccountKey = s.store.SealSecret(sealACMEKey, res.Account.Key)
 		a.AccountURL, a.AccountDir = res.Account.URL, res.Account.Directory
@@ -294,7 +321,7 @@ func (s *Server) acmeOnce(ctx context.Context, force bool) (bool, error) {
 	}
 	a.LastOK, a.LastErr, a.Failures, a.NextTry, a.Warned = now, "", 0, time.Time{}, false
 	a.Names = res.Names
-	if err := s.store.SetSetting(ctx, settingACME, a); err != nil {
+	if err := s.acmeStore(ctx, a); err != nil {
 		return true, err
 	}
 	_ = s.store.Audit(ctx, "-", "local", "settings.certificate", "settings", fmt.Sprintf("certificate from %s installed for %d names, valid until %s",
@@ -322,7 +349,7 @@ func (s *Server) acmeFailed(ctx context.Context, a ACMESettings, msg string, ask
 			"The certificate of the mail services ends on "+cur.NotAfter.UTC().Format("2006-01-02")+" and the automatic renewal fails:\n\n"+msg+
 				"\n\nSettings → Certificate shows the details.")
 	}
-	if err := s.store.SetSetting(ctx, settingACME, a); err != nil {
+	if err := s.acmeStore(ctx, a); err != nil {
 		return err
 	}
 	return errors.New(msg)
@@ -419,7 +446,7 @@ func (s *Server) handleACMESave(w http.ResponseWriter, r *http.Request) {
 	if a.On {
 		go func() {
 			// the first certificate does not have to wait for the next hour
-			if _, err := s.acmeOnce(context.WithoutCancel(r.Context()), false); err != nil {
+			if _, err := s.acmeRound(context.WithoutCancel(r.Context()), false, true); err != nil {
 				s.log.Warn("automatic certificate", "err", err)
 			}
 		}()
@@ -472,4 +499,28 @@ func (s *Server) acmeInstall(ctx context.Context, chain, key string) error {
 		return fmt.Errorf("the new certificate could not be installed: %w", err)
 	}
 	return nil
+}
+
+// acmeStore writes back what a round found, onto the settings as they are
+// NOW: the administrator may have switched the certificate off or chosen
+// another authority while the order ran, and that choice wins. The account
+// is kept only while the authority is still the same.
+func (s *Server) acmeStore(ctx context.Context, run ACMESettings) error {
+	cur := s.acmeSettings(ctx)
+	cur.LastTry, cur.LastOK, cur.LastErr = run.LastTry, run.LastOK, run.LastErr
+	cur.Failures, cur.NextTry, cur.Names, cur.Skipped, cur.Warned = run.Failures, run.NextTry, run.Names, run.Skipped, run.Warned
+	if cur.Directory == run.Directory {
+		cur.AccountKey, cur.AccountURL, cur.AccountDir = run.AccountKey, run.AccountURL, run.AccountDir
+	}
+	if !cur.On {
+		cur.NextTry, cur.Failures, cur.Warned = time.Time{}, 0, false
+	}
+	return s.store.SetSetting(ctx, settingACME, cur)
+}
+
+func (s *Server) acmeHTTP() *http.Client {
+	if s.acme.HTTPClient != nil {
+		return s.acme.HTTPClient
+	}
+	return acmecert.SafeHTTPClient()
 }

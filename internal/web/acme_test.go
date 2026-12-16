@@ -36,6 +36,8 @@ func acmeTestServer(t *testing.T) (*Server, *acmetest.CA, *[]*x509.Certificate) 
 		return nil, errors.New("no such host")
 	}
 	s.acme.Mine = func() []netip.Addr { return []netip.Addr{me} }
+	s.acme.HTTPClient = &http.Client{} // the fake authority listens on 127.0.0.1
+	s.acme.Port80 = func() (string, bool) { return "", false }
 	// the authority reaches the challenges through port 80's handler
 	ca := acmetest.New(t, s.PublicHandler("8444"))
 	installed := &[]*x509.Certificate{}
@@ -161,5 +163,25 @@ func TestACMEDue(t *testing.T) {
 		if got, _ := acmeDue(c.a, c.cur, want, now); got != c.want {
 			t.Errorf("%s: due %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// What a round found is written onto the settings as they are now: an
+// administrator who switched the certificate off or chose another authority
+// while the order ran keeps that choice.
+func TestACMEStoreKeepsTheAdminsChoice(t *testing.T) {
+	s, _ := testServer(t)
+	ctx := context.Background()
+	_ = s.store.SetSetting(ctx, settingACME, ACMESettings{On: true, Agreed: true, Directory: "staging", AccountURL: "u1"})
+	run := s.acmeSettings(ctx)
+	// meanwhile on the page: off, and production
+	_ = s.store.SetSetting(ctx, settingACME, ACMESettings{On: false, Agreed: true, Directory: ""})
+	run.LastErr, run.Failures, run.AccountURL, run.AccountKey = "boom", 3, "u2", "k"
+	if err := s.acmeStore(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	got := s.acmeSettings(ctx)
+	if got.On || got.Directory != "" || got.AccountURL == "u2" || got.LastErr != "boom" || got.Failures != 0 {
+		t.Fatalf("the round overwrote the administrator's choice: %+v", got)
 	}
 }

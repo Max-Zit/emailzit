@@ -236,7 +236,7 @@ func entraIssuer(issuer string) bool {
 		return false
 	}
 	switch strings.ToLower(u.Hostname()) {
-	case "login.microsoftonline.com", "login.microsoftonline.us":
+	case "login.microsoftonline.com", "login.microsoftonline.us", "sts.windows.net": // sts.windows.net: v1 tokens
 		return true
 	}
 	return false

@@ -134,3 +134,33 @@ func TestCompanySignIn(t *testing.T) {
 		t.Fatalf("forged state went to %q", loc)
 	}
 }
+
+// Only an address the provider says it checked finds a staff account:
+// an "email" without email_verified true, or a preferred_username, is
+// whatever the user typed. Entra ID sends no email_verified; there the
+// user principal name (in a domain the tenant proved) is taken instead.
+func TestOIDCAddressMustBeVerified(t *testing.T) {
+	yes, no := true, false
+	const other = "https://idp.example.com/realms/corp"
+	const entra = "https://login.microsoftonline.com/11111111-2222-3333-4444-555555555555/v2.0"
+	for _, c := range []struct {
+		name   string
+		issuer string
+		claims oidcClaims
+		want   string
+	}{
+		{"verified", other, oidcClaims{Email: " Boss@Corp.test ", Verified: &yes}, "boss@corp.test"},
+		{"not verified", other, oidcClaims{Email: "boss@corp.test", Verified: &no}, ""},
+		{"verified missing", other, oidcClaims{Email: "boss@corp.test"}, ""},
+		{"username elsewhere", other, oidcClaims{UPN: "boss@corp.test"}, ""},
+		{"username with unverified email", other, oidcClaims{Email: "x@y.test", UPN: "boss@corp.test"}, ""},
+		{"entra upn", entra, oidcClaims{UPN: "Boss@corp.test"}, "boss@corp.test"},
+		{"entra email is not taken", entra, oidcClaims{Email: "boss@corp.test", UPN: "someone@tenant.test"}, "someone@tenant.test"},
+		{"entra without upn", entra, oidcClaims{Email: "boss@corp.test"}, ""},
+		{"look-alike host", "https://login.microsoftonline.com.evil.test/x/v2.0", oidcClaims{UPN: "boss@corp.test"}, ""},
+	} {
+		if got := c.claims.address(c.issuer); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

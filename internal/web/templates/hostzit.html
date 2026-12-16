@@ -55,6 +55,11 @@
     </fieldset>
     <div><button class="secondary">{{$.T "Save"}}</button></div>
   </form>
+  <form method="post" action="/settings/hostzit/code" class="mt">
+    <input type="hidden" name="link" value="{{$l.ID}}">
+    <button class="secondary">{{template "icon" "key"}}{{$.T "Pair again"}}</button>
+    <small class="muted">{{$.T "A pairing code for this HostZit alone: it gets a new token and relay login and keeps the customers chosen here."}}</small>
+  </form>
   <form method="post" action="/settings/hostzit/unlink" class="mt" data-confirm="{{$.T "End the link with HostZit? Both servers lose the token of the other, and EmailZit stops writing the DNS records."}}">
     <input type="hidden" name="link" value="{{$l.ID}}">
     <button class="danger">{{$.T "Unlink"}}</button>
@@ -70,6 +75,7 @@
   {{with .Data.Code}}
   <p><b>{{$.T "Paste this code into HostZit now; it works once and only for ten minutes:"}}</b></p>
   <pre class="mono small wrap" data-copy-text>{{.}}</pre>
+  {{with $.Data.CodeFor}}<p class="small muted">{{$.T "This code pairs only %s again." .}}</p>{{end}}
   {{end}}
   <form method="post" action="/settings/hostzit/code" class="stack mt">
     <fieldset>
@@ -77,7 +83,7 @@
       <label class="check"><input type="radio" name="scope" value="all" {{if not .Data.Links}}checked{{end}}>{{.T "All customers of this server"}}</label>
       <label class="check"><input type="radio" name="scope" value="assigned" {{if .Data.Links}}checked{{end}}>{{.T "Only the customers chosen here (a HostZit of one client)"}}</label>
       <label>{{.T "Customers"}}<select name="customer" multiple size="6">{{range .Data.All}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
-        <small>{{.T "The new link has this from its first second, so a HostZit never sees more than you meant, not even in the seconds after the pairing. A code for a server that is already linked changes nothing about its customers."}}</small></label>
+        <small>{{.T "The new link has this from its first second, so a HostZit never sees more than you meant, not even in the seconds after the pairing. This code does not work for a HostZit that is already linked: use “Pair again” at its link."}}</small></label>
     </fieldset>
     <div><button class="primary">{{template "icon" "plus"}}{{.T "Make a pairing code"}}</button></div>
   </form>

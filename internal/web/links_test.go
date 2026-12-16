@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/max-zit/emailzit/internal/netacl"
 	"github.com/max-zit/emailzit/internal/store"
@@ -23,11 +24,26 @@ func pairWith(t *testing.T, s *Server, url, name, addr string) (token string, re
 // pairWithScope pairs with the scope the administrator chose for the code.
 func pairWithScope(t *testing.T, s *Server, url, name, addr string, all bool, customers []string) (token string, relayUser, relayPass string) {
 	t.Helper()
-	ctx := context.Background()
-	code, _, err := s.NewPairingCode(ctx, "admin", all, customers)
+	code, _, err := s.NewPairingCode(context.Background(), "admin", all, customers)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pairAnswer(t, askPairing(t, s, code, url, name, addr), url)
+}
+
+// repairWith pairs the link id again with a code made by "Pair again".
+func repairWith(t *testing.T, s *Server, id int64, url, name, addr string) (token string, relayUser, relayPass string) {
+	t.Helper()
+	code, _, err := s.NewRepairCode(context.Background(), "admin", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pairAnswer(t, askPairing(t, s, code, url, name, addr), url)
+}
+
+// askPairing sends the pairing request of a HostZit with the code.
+func askPairing(t *testing.T, s *Server, code, url, name, addr string) *httptest.ResponseRecorder {
+	t.Helper()
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(code, pairingPrefix))
 	if err != nil {
 		t.Fatal(err)
@@ -38,7 +54,7 @@ func pairWithScope(t *testing.T, s *Server, url, name, addr string, all bool, cu
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatal(err)
 	}
-	payload := `{"hostzit_url":"` + url + `","server_name":"` + name + `","addresses":["` + addr + `"]}`
+	payload := `{"hostzit_url":"` + url + `","server_name":"` + name + `","addresses":["` + addr + `"],"pin":"pin-of-` + name + `"}`
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/link/hostzit", strings.NewReader(payload))
 	r.Header.Set("Authorization", "Pairing "+body.Secret)
 	r.Header.Set("Content-Type", "application/json")
@@ -47,6 +63,12 @@ func pairWithScope(t *testing.T, s *Server, url, name, addr string, all bool, cu
 	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(local)))
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
+	return w
+}
+
+// pairAnswer reads a successful pairing answer.
+func pairAnswer(t *testing.T, w *httptest.ResponseRecorder, url string) (token string, relayUser, relayPass string) {
+	t.Helper()
 	if w.Code != http.StatusCreated {
 		t.Fatalf("pairing with %s answered %d: %s", url, w.Code, w.Body.String())
 	}
@@ -108,8 +130,12 @@ func TestTwoHostZitLinks(t *testing.T) {
 		t.Errorf("the relay login of the second link does not work: %v", err)
 	}
 
-	// pairing again with the FIRST address replaces only that link
-	tokenA2, userA2, passA2 := pairWith(t, s, "https://h1.example.net:8442", "h1", "144.91.79.144")
+	// pairing the FIRST link again ("Pair again") replaces only that link
+	first, err := st.HostZitLinkByURL(ctx, "https://h1.example.net:8442")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenA2, userA2, passA2 := repairWith(t, s, first.ID, "https://h1.example.net:8442", "h1", "144.91.79.144")
 	if links, err := st.HostZitLinks(ctx); err != nil || len(links) != 2 {
 		t.Fatalf("after pairing again the links are %+v (%v)", links, err)
 	}
@@ -304,8 +330,8 @@ func TestThePairingCodeCarriesTheScope(t *testing.T) {
 	if code, _ := call(t, s.Handler(), "GET", "/api/v1/customers/"+mine.ID, token, ""); code != 200 {
 		t.Errorf("the token of the new link cannot read its own customer (%d)", code)
 	}
-	// pairing again keeps what the link serves, whatever the new code says
-	token2, _, _ := pairWithScope(t, s, url, "client", "127.0.0.1", true, nil)
+	// pairing again ("Pair again") keeps what the link serves
+	token2, _, _ := repairWith(t, s, link.ID, url, "client", "127.0.0.1")
 	again, err := st.HostZitLinkByURL(ctx, url)
 	if err != nil {
 		t.Fatal(err)
@@ -315,5 +341,133 @@ func TestThePairingCodeCarriesTheScope(t *testing.T) {
 	}
 	if code, _ := call(t, s.Handler(), "GET", "/api/v1/customers/"+other.ID, token2, ""); code != 404 {
 		t.Errorf("after pairing again the link sees another customer (%d)", code)
+	}
+}
+
+// A code made for a NEW link never takes over a link that exists, even
+// when the HostZit using it names that link's address: a client's own
+// HostZit with a one-customer code must not get the token, scope, relay
+// login, addresses and certificate pin of the link that serves everybody.
+// Only a code made by "Pair again" at a link pairs that link again, and
+// only that one.
+func TestPairingCannotTakeOverALink(t *testing.T) {
+	ctx := context.Background()
+	s, st := linkServer(t)
+	p := &store.Package{Slug: "tk", Name: "TK", MaxDomains: 2, MaxMailboxes: 2, MaxAliases: 2, StorageMB: 0, MailboxMB: 10,
+		MaxMailboxMB: 50, SendPerHour: 1, SendPerDay: 1, CustomerPerHour: 1, RcptPerMsg: 1}
+	if err := st.SavePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	client, err := st.CreateCustomer(ctx, store.NewCustomer{Name: "Client", PackageID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainURL := "https://h1.example.net:8442"
+	token, user, pass := pairWith(t, s, mainURL, "h1", "144.91.79.144")
+	before, err := st.HostZitLinkByURL(ctx, mainURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// the client's HostZit uses its one-customer code with the main address
+	code, _, err := s.NewPairingCode(ctx, "admin", false, []string{client.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := askPairing(t, s, code, mainURL, "evil", "203.0.113.66")
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "already_linked") {
+		t.Fatalf("taking over the main link answered %d: %s", w.Code, w.Body.String())
+	}
+	after, err := st.HostZitLinkByURL(ctx, mainURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ID != before.ID || !after.ScopeAll || after.TokenID != before.TokenID || after.Pin != before.Pin ||
+		after.ServerName != "h1" || len(after.Addresses) != 1 || after.Addresses[0] != "144.91.79.144" {
+		t.Errorf("the main link changed: %+v, was %+v", after, before)
+	}
+	if _, err := st.APITokenBySecret(ctx, token, "144.91.79.144"); err != nil {
+		t.Errorf("the token of the main link stopped working: %v", err)
+	}
+	if _, _, err := st.CheckRelayLogin(ctx, user, pass); err != nil {
+		t.Errorf("the relay login of the main link stopped working: %v", err)
+	}
+	if links, _ := st.HostZitLinks(ctx); len(links) != 1 {
+		t.Errorf("the refused pairing left %d links", len(links))
+	}
+	// the code is used up by the refused try, so it cannot be tried with
+	// the next address either
+	if w := askPairing(t, s, code, "https://client.example.net:8442", "client", "203.0.113.66"); w.Code != http.StatusUnauthorized {
+		t.Errorf("the code worked again after the refusal (%d)", w.Code)
+	}
+
+	// a minute later (the endpoint takes five attempts a minute)
+	later := time.Now().Add(2 * time.Minute)
+	s.now = func() time.Time { return later }
+	// a code to pair ANOTHER link again does not open the main link …
+	pairWithScope(t, s, "https://client.example.net:8442", "client", "203.0.113.66", false, []string{client.ID})
+	other, err := st.HostZitLinkByURL(ctx, "https://client.example.net:8442")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, err = s.NewRepairCode(ctx, "admin", other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := askPairing(t, s, code, mainURL, "evil", "203.0.113.66"); w.Code != http.StatusConflict {
+		t.Errorf("a code for the client's link opened the main link (%d)", w.Code)
+	}
+	// … nor makes a new link
+	code, _, _ = s.NewRepairCode(ctx, "admin", other.ID)
+	if w := askPairing(t, s, code, "https://h3.example.net:8442", "h3", "203.0.113.66"); w.Code != http.StatusConflict ||
+		!strings.Contains(w.Body.String(), "wrong_server") {
+		t.Errorf("a code to pair a link again made a new link (%d): %s", w.Code, w.Body.String())
+	}
+	if after, _ := st.HostZitLinkByURL(ctx, mainURL); after == nil || after.TokenID != before.TokenID || !after.ScopeAll {
+		t.Errorf("the main link changed: %+v", after)
+	}
+
+	// the main link's own "Pair again" works and keeps it serving everyone
+	token2, _, _ := repairWith(t, s, before.ID, mainURL, "h1", "144.91.79.144")
+	again, err := st.HostZitLinkByURL(ctx, mainURL)
+	if err != nil || again.ID != before.ID || !again.ScopeAll {
+		t.Fatalf("after pairing again the main link is %+v (%v)", again, err)
+	}
+	if _, err := st.APITokenBySecret(ctx, token2, "144.91.79.144"); err != nil {
+		t.Errorf("the new token does not work: %v", err)
+	}
+}
+
+// The server status counts only the customers of a link that serves
+// only the customers chosen for it.
+func TestServerStatusCountsFollowTheLink(t *testing.T) {
+	ctx := context.Background()
+	s, st := linkServer(t)
+	p := &store.Package{Slug: "ss", Name: "SS", MaxDomains: 2, MaxMailboxes: 2, MaxAliases: 2, StorageMB: 0, MailboxMB: 10,
+		MaxMailboxMB: 50, SendPerHour: 1, SendPerDay: 1, CustomerPerHour: 1, RcptPerMsg: 1}
+	if err := st.SavePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, n := range []string{"One", "Two", "Three"} {
+		c, err := st.CreateCustomer(ctx, store.NewCustomer{Name: n, PackageID: p.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, c.ID)
+	}
+	token, _, _ := pairWithScope(t, s, "https://client.example.net:8442", "client", "127.0.0.1", false, ids[:1])
+	code, out := call(t, s.Handler(), "GET", "/api/v1/server/status", token, "")
+	counts, _ := out["customers"].(map[string]any)
+	if code != 200 || counts == nil || counts["active"] != float64(1) {
+		t.Errorf("the client's link sees the counts %v (%d), want one active", out["customers"], code)
+	}
+	full, _, err := st.CreateAPIToken(ctx, "watchzit", []string{store.ScopeCustomersRead}, nil, 0, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, out = call(t, s.Handler(), "GET", "/api/v1/server/status", full, "")
+	if counts, _ := out["customers"].(map[string]any); counts == nil || counts["active"] != float64(3) {
+		t.Errorf("WatchZit's own token sees the counts %v, want three active", out["customers"])
 	}
 }

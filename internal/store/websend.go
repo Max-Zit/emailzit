@@ -89,9 +89,18 @@ func (s *Store) CustomerSendDomain(ctx context.Context, customerID, domain strin
 	return ok, err
 }
 
-// CustomerCounts counts customers by status.
-func (s *Store) CustomerCounts(ctx context.Context) (map[string]int, error) {
-	rows, err := s.db.Query(ctx, `SELECT status, count(*) FROM customers GROUP BY status`)
+// CustomerCounts counts customers by status: those a HostZit link serves
+// when l is a link that serves only the customers chosen for it, all of
+// them otherwise. A client's HostZit learns nothing of how many other
+// customers the server has.
+func (s *Store) CustomerCounts(ctx context.Context, l *HostZitLink) (map[string]int, error) {
+	var link int64
+	if l != nil && !l.ScopeAll {
+		link = l.ID
+	}
+	rows, err := s.db.Query(ctx, `SELECT status, count(*) FROM customers c
+		WHERE $1 = 0 OR EXISTS (SELECT 1 FROM hostzit_link_customers lc WHERE lc.link_id = $1 AND lc.customer_id = c.id)
+		GROUP BY status`, link)
 	if err != nil {
 		return nil, err
 	}

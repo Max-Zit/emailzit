@@ -164,18 +164,10 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		refuse("invalid identity token")
 		return
 	}
-	var claims struct {
-		Email    string   `json:"email"`
-		Verified *bool    `json:"email_verified"`
-		UPN      string   `json:"preferred_username"`
-		AMR      []string `json:"amr"`
-	}
+	var claims oidcClaims
 	_ = idt.Claims(&claims)
-	email := strings.ToLower(strings.TrimSpace(claims.Email))
-	if email == "" && strings.Contains(claims.UPN, "@") {
-		email = strings.ToLower(strings.TrimSpace(claims.UPN))
-	}
-	if email == "" || claims.Verified != nil && !*claims.Verified {
+	email := claims.address(idt.Issuer)
+	if email == "" {
 		refuse("the provider sent no verified e-mail address")
 		return
 	}
@@ -207,6 +199,47 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		step = "/login/enroll"
 	}
 	http.Redirect(w, r, step+"?next="+url.QueryEscape(next), http.StatusSeeOther)
+}
+
+// oidcClaims are the claims of the identity token the sign-in uses.
+type oidcClaims struct {
+	Email    string   `json:"email"`
+	Verified *bool    `json:"email_verified"`
+	UPN      string   `json:"preferred_username"`
+	AMR      []string `json:"amr"`
+}
+
+// address is the address the staff account is found by, or "" when the
+// token proves none. The address names an ADMINISTRATOR, so only one the
+// provider says it checked counts: an "email" without email_verified true
+// is whatever the user typed into their profile (with many providers and
+// in Entra ID itself, the "nOAuth" problem), and so is preferred_username
+// in general. The one exception is Entra ID, which never sends
+// email_verified: there preferred_username is the user principal name,
+// which lies in a domain the tenant has proved and only its administrators
+// set, so that is taken, and its "email" never.
+func (c *oidcClaims) address(issuer string) string {
+	if c.Verified != nil && *c.Verified {
+		return strings.ToLower(strings.TrimSpace(c.Email))
+	}
+	if entraIssuer(issuer) && strings.Contains(c.UPN, "@") {
+		return strings.ToLower(strings.TrimSpace(c.UPN))
+	}
+	return ""
+}
+
+// entraIssuer tells whether the issuer is Microsoft Entra ID (v2.0
+// endpoint, public and US government clouds).
+func entraIssuer(issuer string) bool {
+	u, err := url.Parse(issuer)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "login.microsoftonline.com", "login.microsoftonline.us":
+		return true
+	}
+	return false
 }
 
 func trimLen(s string, n int) string {

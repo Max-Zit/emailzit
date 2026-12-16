@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/max-zit/emailzit/internal/mailimport"
 )
 
@@ -44,15 +46,9 @@ func (s *Server) importMail(ctx context.Context, r Request) (*ImportResult, erro
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	src := filepath.Join(ImportDir, r.Customer, r.Name+".tar.gz")
-	st, err := os.Lstat(src)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, errors.New("the uploaded archive is missing")
-	}
-	// #nosec G304 -- customer UUID and name validated, a regular file checked above
-	f, err := os.OpenFile(src, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openImport(ImportDir, r.Customer, r.Name+".tar.gz")
 	if err != nil {
-		return nil, err
+		return nil, errors.New("the uploaded archive is missing")
 	}
 	defer f.Close()
 	res := &ImportResult{}
@@ -80,11 +76,15 @@ func (s *Server) importMail(ctx context.Context, r Request) (*ImportResult, erro
 		}
 		rt := roots[addr]
 		if rt == nil {
-			if err := s.prepareMaildir(r.Customer, b.home, b.uid); err != nil {
+			md, err := s.prepareMaildir(r.Customer, b.home, b.uid)
+			if err != nil {
 				return fmt.Errorf("%s: %w", addr, err)
 			}
-			var err error
-			if rt, err = os.OpenRoot(filepath.Join(b.home, "Maildir")); err != nil {
+			// the root is the directory just checked, not whatever its
+			// path leads to by now
+			rt, err = os.OpenRoot(fdPath(md))
+			_ = md.Close()
+			if err != nil {
 				return fmt.Errorf("%s: %w", addr, err)
 			}
 			roots[addr] = rt
@@ -156,23 +156,45 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// prepareMaildir makes the home and its Maildir, owned by the mailbox user.
-func (s *Server) prepareMaildir(customer, home string, uid int) error {
+// prepareMaildir makes the home and its Maildir, owned by the mailbox user,
+// and returns the Maildir open (see mailDirs).
+func (s *Server) prepareMaildir(customer, home string, uid int) (*os.File, error) {
 	base := filepath.Join(s.VMail, customer)
 	rel, err := filepath.Rel(base, home)
 	parts := strings.Split(rel, string(filepath.Separator))
-	if err != nil || len(parts) != 2 || !domainRE.MatchString(parts[0]) || !localRE.MatchString(parts[1]) {
-		return errors.New("unexpected mail home")
+	if !uuidRE.MatchString(customer) || err != nil || len(parts) != 2 || !domainRE.MatchString(parts[0]) || !localRE.MatchString(parts[1]) {
+		return nil, errors.New("unexpected mail home")
 	}
-	if err := ownedDir(base, uid, false); err != nil {
-		return err
+	return mailDirs(s.VMail, customer, append(parts, "Maildir"), uid)
+}
+
+// openImport opens base/<customer>/<name>. The panel user owns these
+// directories, so none of them is followed as a link: root would otherwise
+// read any file of the system as the archive.
+func openImport(base, customer, name string) (*os.File, error) {
+	parent, err := openDir(filepath.Dir(base))
+	if err != nil {
+		return nil, err
 	}
-	dir := base
-	for _, p := range append(parts, "Maildir") {
-		dir = filepath.Join(dir, p)
-		if err := ownedDir(dir, uid, true); err != nil {
-			return err
-		}
+	defer parent.Close()
+	top, err := openDirAt(parent, filepath.Base(base))
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	defer top.Close()
+	d, err := openDirAt(top, customer)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	fd, err := unix.Openat(int(d.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(d.Name(), name))
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
 }

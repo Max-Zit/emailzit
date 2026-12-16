@@ -4,8 +4,9 @@
 # start (emailzit-firstboot), because its setup starts services.
 set -e
 cd /root/emailzit-install
-mkdir -p /var/lib/emailzit
-touch /var/lib/emailzit/.appliance
+# where only root writes (not the panel's /var/lib/emailzit)
+mkdir -p /etc/emailzit
+touch /etc/emailzit/appliance
 install -m 0755 emailzit-firstboot /usr/local/sbin/emailzit-firstboot
 install -m 0644 emailzit-firstboot.service /etc/systemd/system/emailzit-firstboot.service
 install -m 0755 emailzit-appliance-boot /usr/local/sbin/emailzit-appliance-boot

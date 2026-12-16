@@ -81,6 +81,15 @@ fi
 install -d -m 0700 -o emailzit -g emailzit /var/lib/emailzit
 install -d -m 0755 -o root -g root /etc/emailzit /var/vmail
 install -d -m 0700 -o root -g root /var/vmail/.trash
+# the root helpers' own state (the saved resolv.conf, Sanesecurity)
+install -d -m 0700 -o root -g root /var/lib/emailzit-helper
+# the appliance marker moved out of the panel's directory, which the panel
+# user could write: only root's own old marker (no link, one name) counts
+old=/var/lib/emailzit/.appliance
+if [ -f "$old" ] && [ ! -L "$old" ] && [ "$(stat -c %u:%h "$old")" = "0:1" ]; then
+    touch /etc/emailzit/appliance
+fi
+rm -f "$old"
 # the certificate is public (the panel shows it); the key stays 0600
 install -d -m 0755 -o root -g root /etc/emailzit/tls
 [ -f /etc/emailzit/server.env ] || install -m 0640 -o root -g emailzit /usr/share/emailzit/server.env /etc/emailzit/server.env 2>/dev/null \

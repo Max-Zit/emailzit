@@ -2,11 +2,8 @@ package mailhelper
 
 import (
 	"bytes"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
-	"syscall"
 )
 
 // syncPublicCert gives the panel a copy of the mail certificate and key
@@ -22,42 +19,49 @@ func (s *Server) syncPublicCert() error {
 	if err != nil {
 		return err
 	}
-	st, err := os.Lstat(PublicCertDir)
-	if errors.Is(err, os.ErrNotExist) {
-		if err := os.Mkdir(PublicCertDir, 0o700); err != nil {
-			return err
-		}
-		if err := os.Chown(PublicCertDir, s.AllowUID, -1); err != nil {
-			return err
-		}
-	} else if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s is not a directory", PublicCertDir)
+	return syncPublicCertTo(PublicCertDir, s.AllowUID, chain, key)
+}
+
+// syncPublicCertTo writes the copies into dir for uid. The directory
+// belongs to the panel user, so it is opened without following a link and
+// everything happens through its handle: new files with random names
+// (O_EXCL, O_NOFOLLOW), the owner set on the open file, and a rename inside
+// the directory, which replaces a planted link, never its target.
+func syncPublicCertTo(dir string, uid int, chain, key []byte) error {
+	parent, err := openDir(filepath.Dir(dir))
+	if err != nil {
+		return err
 	}
-	for name, b := range map[string][]byte{"public.crt": chain, "public.key": key} {
-		p := filepath.Join(PublicCertDir, name)
-		if old, err := os.ReadFile(p); err == nil && bytes.Equal(old, b) { // #nosec G304 -- fixed file in the panel's directory
+	defer parent.Close()
+	d, err := ensureDirAt(parent, filepath.Base(dir), 0o700, uid)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{{"public.crt", chain}, {"public.key", key}} {
+		if old, err := readAt(d, c.name, 1<<20); err == nil && bytes.Equal(old, c.b) {
 			continue
 		}
-		tmp := p + ".tmp"
-		_ = os.Remove(tmp)
-		// the directory belongs to the panel user: never follow a link there
-		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- fixed name
+		f, tmp, err := createTempAt(d, "."+c.name+".", 0o600)
 		if err != nil {
 			return err
 		}
-		_, werr := f.Write(b)
-		if err := f.Chown(s.AllowUID, -1); werr == nil {
+		_, werr := f.Write(c.b)
+		if err := f.Chown(uid, -1); werr == nil {
 			werr = err
 		}
 		if err := f.Close(); werr == nil {
 			werr = err
 		}
-		if werr != nil {
-			_ = os.Remove(tmp)
-			return werr
+		if werr == nil {
+			werr = renameAt(d, tmp, c.name)
 		}
-		if err := os.Rename(tmp, p); err != nil {
-			return err
+		if werr != nil {
+			_ = removeAt(d, tmp)
+			return werr
 		}
 	}
 	return nil

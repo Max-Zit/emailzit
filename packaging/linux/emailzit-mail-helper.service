@@ -15,6 +15,10 @@ RuntimeDirectoryMode=0750
 # keeps /run/emailzit (and the submit socket systemd holds there) when the
 # helper restarts
 RuntimeDirectoryPreserve=yes
+# root only: the saved resolv.conf and the Sanesecurity downloads (never
+# in the panel user's /var/lib/emailzit)
+StateDirectory=emailzit-helper
+StateDirectoryMode=0700
 LogsDirectory=emailzit-helper
 NoNewPrivileges=true
 ProtectHome=true

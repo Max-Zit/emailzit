@@ -79,18 +79,12 @@ func (s *Server) writeNginx(ctx context.Context, host string) {
 	if !changed {
 		return
 	}
-	// HostZit and EmailZit change nginx one at a time
-	lf, err := os.OpenFile(nginxSharedLock, os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockNginx()
 	if err != nil {
 		s.Log.Warn("nginx lock", "err", err)
 		return
 	}
-	defer lf.Close()
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		s.Log.Warn("nginx lock", "err", err)
-		return
-	}
-	defer func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN) }()
+	defer unlock()
 	old := map[string][]byte{}
 	for p := range want {
 		if b, err := os.ReadFile(p); err == nil { // #nosec G304 -- fixed paths
@@ -122,4 +116,47 @@ func (s *Server) writeNginx(ctx context.Context, host string) {
 		return
 	}
 	s.Log.Info("nginx drop-in for autoconfig, Autodiscover and MTA-STS written")
+}
+
+// lockNginx takes the lock HostZit and EmailZit share: they change and
+// reload nginx one at a time.
+func lockNginx() (func(), error) {
+	lf, err := os.OpenFile(nginxSharedLock, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lf.Close()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN)
+		_ = lf.Close()
+	}, nil
+}
+
+// reloadNginxCert makes HostZit's nginx load a new mail certificate. The
+// drop-in names the certificate files, which keep their names, so it is not
+// written again; nginx keeps serving the certificate it read at its last
+// reload (after an automatic renewal until it expires) unless it is
+// reloaded. Nothing happens without the drop-in.
+func (s *Server) reloadNginxCert(ctx context.Context) {
+	if st, err := os.Lstat(nginxDropIn); err != nil || !st.Mode().IsRegular() {
+		return
+	}
+	unlock, err := lockNginx()
+	if err != nil {
+		s.Log.Warn("nginx lock", "err", err)
+		return
+	}
+	defer unlock()
+	if out, err := s.Run(ctx, "nginx", "-t"); err != nil {
+		s.Log.Warn("nginx refused its configuration; it keeps the previous mail certificate", "err", firstLine(out, err))
+		return
+	}
+	if out, err := s.Run(ctx, "systemctl", "reload", "nginx"); err != nil {
+		s.Log.Warn("nginx reload", "err", firstLine(out, err))
+		return
+	}
+	s.Log.Info("nginx reloaded for the new mail certificate")
 }

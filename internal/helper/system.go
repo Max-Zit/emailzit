@@ -56,9 +56,15 @@ func (h *Helper) timeZone(ctx context.Context, req Request, res Result) Result {
 
 // ---- network (the EmailZit appliance only)
 
-// ApplianceMarker exists on the EmailZit appliance (written at its first
-// start). Elsewhere the server's network belongs to its administrator.
-const ApplianceMarker = "/var/lib/emailzit/.appliance"
+// ApplianceMarker exists on the EmailZit appliance (written by its
+// installer). Elsewhere the server's network belongs to its administrator.
+// It lives where only root writes: the panel user must not be able to
+// unlock the network, host name and SSH settings by creating it.
+const ApplianceMarker = "/etc/emailzit/appliance"
+
+// legacyApplianceMarker is where earlier appliances have the marker: in
+// the panel's own directory, so it counts only as root's own file.
+const legacyApplianceMarker = "/var/lib/emailzit/.appliance"
 
 // NetworkFile is the systemd-networkd file the appliance uses.
 const NetworkFile = "/etc/systemd/network/50-emailzit.network"
@@ -103,8 +109,12 @@ func (c *NetworkConfig) Validate() error {
 
 // IsAppliance reports whether this is the EmailZit appliance.
 func IsAppliance(root string) bool {
-	_, err := os.Stat(filepath.Join(root, ApplianceMarker))
-	return err == nil
+	if _, err := os.Stat(filepath.Join(root, ApplianceMarker)); err == nil {
+		return true
+	}
+	// Lstat: a link is never root's own file
+	st, err := os.Lstat(filepath.Join(root, legacyApplianceMarker))
+	return err == nil && st.Mode().IsRegular() && ownedByRoot(st)
 }
 
 // networkFile renders the systemd-networkd file.

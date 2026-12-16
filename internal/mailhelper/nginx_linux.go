@@ -33,7 +33,7 @@ func nginxConf(host, panelPort, cert, key string) []byte {
 	// here (HTTP-01); the panel answers from memory while an order runs
 	challenge := `    location ^~ /.well-known/acme-challenge/ { proxy_pass https://127.0.0.1:` + panelPort + `; include /etc/nginx/zit.d/emailzit/proxy.inc; }
 `
-	names := `~^(autoconfig|autodiscover|mta-sts)\. ` + host
+	names := `~^(mail|autoconfig|autodiscover|mta-sts)\. ` + host
 	return []byte(`# EmailZit: written by the mail helper; changes are overwritten.
 # Automatic setup of mail programs and the MTA-STS policy for all mail
 # domains (the names point at this server); everything else leads to webmail.

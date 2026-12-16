@@ -41,8 +41,9 @@ const (
 const MaxNames = 100
 
 // HostPrefixes are the names of every mail domain that mail programs and
-// MTA-STS checkers ask for over HTTPS.
-var HostPrefixes = []string{"autoconfig", "autodiscover", "mta-sts"}
+// MTA-STS checkers ask for over HTTPS; "mail." is what many customers type
+// into their mail programs (taken only where it points at this server).
+var HostPrefixes = []string{"mail", "autoconfig", "autodiscover", "mta-sts"}
 
 // ChallengePrefix is the path the certificate authority asks on port 80.
 const ChallengePrefix = "/.well-known/acme-challenge/"

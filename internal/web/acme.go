@@ -159,6 +159,16 @@ func (s *Server) acmeWanted(ctx context.Context) (names []string, skipped []acme
 		mine = s.acme.Mine()
 	}
 	in, notHere := acmecert.Check(ctx, lookup, mine, all)
+	// "mail.<domain>" is taken where it exists; most domains have none, and
+	// that is not worth a line on the page
+	shown := notHere[:0]
+	for _, sk := range notHere {
+		if strings.HasPrefix(sk.Name, "mail.") && sk.Name != strings.ToLower(host) && sk.Reason == "the name does not resolve" {
+			continue
+		}
+		shown = append(shown, sk)
+	}
+	notHere = shown
 	return in, append(notHere, capped...), nil
 }
 

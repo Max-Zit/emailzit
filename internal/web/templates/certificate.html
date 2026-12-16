@@ -18,7 +18,7 @@
 <form method="post" action="/settings/certificate/acme" class="stack wide" id="acme">
   <section class="panel">
     <h2>{{$.T "Automatic certificate (Let's Encrypt)"}}</h2>
-    <p class="muted">{{$.T "EmailZit asks Let's Encrypt for a certificate with the mail host and the autoconfig, autodiscover and mta-sts names of every verified domain, installs it for Postfix and Dovecot and renews it 30 days before it ends. The names have to point at this server; port 80 has to be reachable from the internet."}}</p>
+    <p class="muted">{{$.T "EmailZit asks Let's Encrypt for a certificate with the mail host and the mail, autoconfig, autodiscover and mta-sts names of every verified domain (mail. only where it points at this server), installs it for Postfix and Dovecot and renews it 30 days before it ends. The names have to point at this server; port 80 has to be reachable from the internet."}}</p>
     {{if .Holder}}<div class="flash err" role="status"><span>{{$.T "Port 80 is held by %s: EmailZit cannot answer the certificate authority there. Paste a certificate below instead." .Holder}}</span></div>
     {{else if .ViaNginx}}<p class="muted small">{{$.T "HostZit's nginx holds the ports 80 and 443 on this server; it passes the certificate authority's questions for the mail names on to EmailZit."}}</p>{{end}}
     <label class="check"><input type="checkbox" name="on" value="on" {{if .On}}checked{{end}}>{{$.T "Get the certificate automatically"}}</label>

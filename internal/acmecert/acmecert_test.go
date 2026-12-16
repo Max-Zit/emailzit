@@ -18,7 +18,7 @@ import (
 
 func TestWanted(t *testing.T) {
 	names, skipped := Wanted("Mail.Example.com.", []string{"example.com", "b.org", "", "example.com"})
-	want := "mail.example.com autoconfig.example.com autodiscover.example.com mta-sts.example.com autoconfig.b.org autodiscover.b.org mta-sts.b.org"
+	want := "mail.example.com autoconfig.example.com autodiscover.example.com mta-sts.example.com mail.b.org autoconfig.b.org autodiscover.b.org mta-sts.b.org"
 	if strings.Join(names, " ") != want || len(skipped) != 0 {
 		t.Fatalf("got %v %v", names, skipped)
 	}
@@ -27,10 +27,10 @@ func TestWanted(t *testing.T) {
 		doms = append(doms, fmt.Sprintf("d%d.test", i))
 	}
 	names, skipped = Wanted("mail.x.test", doms)
-	if len(names) != MaxNames || names[0] != "mail.x.test" || len(skipped) != 1+40*3-MaxNames {
+	if len(names) != MaxNames || names[0] != "mail.x.test" || len(skipped) != 1+40*4-MaxNames {
 		t.Fatalf("cap: %d names, %d skipped", len(names), len(skipped))
 	}
-	if names[1] != "autoconfig.d0.test" || skipped[0].Name != "autoconfig.d33.test" {
+	if names[1] != "mail.d0.test" || skipped[0].Name != "mta-sts.d24.test" {
 		t.Fatalf("order: %v / %v", names[1], skipped[0])
 	}
 }

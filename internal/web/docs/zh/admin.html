@@ -28,7 +28,7 @@
 <h2 id="certificate">邮件服务的证书</h2>
 <p>Postfix 和 Dovecot 对 IMAP、POP3、SMTP 和提交（submission）端口使用同一张证书；每个域名的 <code>autoconfig.</code>、<code>autodiscover.</code> 和 <code>mta-sts.</code> 名称在端口 443 上也使用这张证书。<b>设置 → 证书</b>显示已安装的是哪张证书以及有效期多长。</p>
 <ul>
-  <li><b>自动证书（Let's Encrypt）</b>：开启它，勾选同意证书颁发机构的条款（EmailZit 从不替您同意；不勾选就不会申请任何证书），然后保存。EmailZit 申请一张证书，包含邮件服务器的主机名以及每个已验证域名的 <code>autoconfig.</code>、<code>autodiscover.</code> 和 <code>mta-sts.</code> 名称，通过端口 80 上的 HTTP-01 质询证明这些名称指向本服务器，为 Postfix 和 Dovecot 安装证书，并在到期前 30 天续期。新域名会在一小时内加入证书。</li>
+  <li><b>自动证书（Let's Encrypt）</b>：开启它，勾选同意证书颁发机构的条款（EmailZit 从不替您同意；不勾选就不会申请任何证书），然后保存。EmailZit 申请一张证书，包含邮件服务器的主机名以及每个已验证域名的 <code>autoconfig.</code>、<code>autodiscover.</code> 和 <code>mta-sts.</code> 名称，以及指向本服务器的域名的 <code>mail.</code> 名称（很多人会在邮件程序中输入它），通过端口 80 上的 HTTP-01 质询证明这些名称指向本服务器，为 Postfix 和 Dovecot 安装证书，并在到期前 30 天续期。新域名会在一小时内加入证书。</li>
   <li><b>需要事先准备好的</b>：名称指向本服务器（A 或 AAAA 记录），并且端口 80 能从互联网访问。申请之前，EmailZit 会在 DNS 中检查每个名称：无法解析或指向其他服务器的名称会被排除，页面会说明原因——一个尚未设置好的域名永远不会阻碍其他域名的证书。没有邮件服务器的主机名就根本没有证书。Let's Encrypt 一张证书最多容纳 100 个名称；超出时，最新的域名会被排除并列出。</li>
   <li><b>谁在端口 80 上应答</b>：在独立的邮件服务器上，由 EmailZit 自己应答。如果 HostZit 在同一台服务器上，HostZit 的 nginx 占用端口 80 和 443，并把针对邮件名称的请求转交给 EmailZit（HostZit 自己为网站使用的证书保持不变）。如果其他 Web 服务器占用端口 80（Apache、Caddy 或不属于 HostZit 的 nginx），EmailZit 无法在那里应答；页面会显示是哪个程序占用了它，此时仍需使用粘贴证书的方式。</li>
   <li><b>失败</b>：上次尝试、上次错误和下次续期都显示在页面上。失败后，EmailZit 会等待一段时间再试（一小时，然后两小时、四小时 … 最多一天），并遵守证书颁发机构要求的等待时间；<b>立即获取</b>会马上重试，但每五分钟最多一次。当证书在 10 天内到期且续期失败时，管理员会收到一条通知（设置 → 邮件服务器 → 管理员通知）。</li>

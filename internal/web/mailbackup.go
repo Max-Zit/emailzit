@@ -69,7 +69,9 @@ func (s *Server) runMailBackup(ctx context.Context, b BackupSettings, by string)
 	if !b.SFTP.Enabled {
 		out.LastError = "no SFTP target: the exports stay on this server"
 	}
-	cs, err := s.store.Customers(ctx, store.CustomerFilter{Limit: 500})
+	// every customer: a page of 500 left the ones after it without a
+	// backup, and nobody noticed
+	cs, err := s.store.Customers(ctx, store.CustomerFilter{Limit: store.All})
 	if err != nil {
 		out.LastError = clip(err.Error(), 300)
 		return out

@@ -329,17 +329,29 @@ func (s *Store) CustomerByExternalID(ctx context.Context, ext string) (*Customer
 	return c, notFound(err)
 }
 
+// All as a list Limit returns every row: for work that must see all of
+// them (the nightly mail backup, exports), never for a page of the panel.
+const All = -1
+
+// ErrTooMany: a list was asked for more rows than one call returns; a
+// limit is never cut down silently, or a caller that needs every row
+// would miss some without noticing.
+var ErrTooMany = errors.New("the list limit is too large (use store.All for every row)")
+
 // CustomerFilter narrows the customer list.
 type CustomerFilter struct {
 	Query  string // name, e-mail, external ID or domain
 	Status string
-	Limit  int
+	Limit  int    // 0 = 200, at most 500; All = every row
 	After  string // name|id of the last row of the previous page
 }
 
 // Customers lists customers, ordered by name.
 func (s *Store) Customers(ctx context.Context, f CustomerFilter) ([]*Customer, error) {
-	if f.Limit <= 0 || f.Limit > 500 {
+	switch {
+	case f.Limit > 500:
+		return nil, ErrTooMany
+	case f.Limit == 0 || f.Limit < All:
 		f.Limit = 200
 	}
 	q := `SELECT ` + customerCols + ` FROM customers c JOIN packages p ON p.id=c.package_id WHERE true`
@@ -358,7 +370,7 @@ func (s *Store) Customers(ctx context.Context, f CustomerFilter) ([]*Customer, e
 		args = append(args, name, id)
 		q += fmt.Sprintf(` AND (lower(c.name), c.id::text) > ($%d, $%d)`, len(args)-1, len(args))
 	}
-	args = append(args, f.Limit)
+	args = append(args, limitArg(f.Limit))
 	q += fmt.Sprintf(` ORDER BY lower(c.name), c.id::text LIMIT $%d`, len(args))
 	rows, err := s.db.Query(ctx, q, args...)
 	if err != nil {
@@ -960,7 +972,7 @@ type MailboxFilter struct {
 	CustomerID string // staff only
 	DomainID   string
 	Query      string
-	Limit      int
+	Limit      int // 0 = 1000, at most 5000; All = every row
 }
 
 // Mailboxes lists mailboxes in the scope.
@@ -968,12 +980,15 @@ func (s *Store) Mailboxes(ctx context.Context, sc Scope, f MailboxFilter) ([]*Ma
 	if sc.IsCustomer() {
 		f.CustomerID = sc.CustomerID
 	}
-	if f.Limit <= 0 || f.Limit > 5000 {
+	switch {
+	case f.Limit > 5000:
+		return nil, ErrTooMany
+	case f.Limit == 0 || f.Limit < All:
 		f.Limit = 1000
 	}
 	rows, err := s.db.Query(ctx, `SELECT `+mailboxCols+` FROM mailboxes m
 		WHERE ($1 = '' OR m.customer_id::text = $1) AND ($2 = '' OR m.domain_id::text = $2) AND ($3 = '' OR m.address LIKE $3)
-		ORDER BY m.address LIMIT $4`, f.CustomerID, f.DomainID, likeQuery(f.Query), f.Limit)
+		ORDER BY m.address LIMIT $4`, f.CustomerID, f.DomainID, likeQuery(f.Query), limitArg(f.Limit))
 	if err != nil {
 		return nil, err
 	}
@@ -987,6 +1002,14 @@ func (s *Store) Mailboxes(ctx context.Context, sc Scope, f MailboxFilter) ([]*Ma
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// limitArg is the LIMIT parameter: NULL (no limit) for All.
+func limitArg(n int) any {
+	if n == All {
+		return nil
+	}
+	return n
 }
 
 func likeQuery(q string) string {

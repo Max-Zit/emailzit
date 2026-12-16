@@ -105,7 +105,7 @@ func (s *Server) exportManifest(ctx context.Context, c *store.Customer) (*export
 	for _, d := range doms {
 		m.Domains = append(m.Domains, exportDomain{Name: d.Name, CatchAll: d.CatchAll, Verified: d.Verified, Disabled: d.Disabled})
 	}
-	boxes, err := s.store.Mailboxes(ctx, store.Staff, store.MailboxFilter{CustomerID: c.ID, Limit: 100000})
+	boxes, err := s.store.Mailboxes(ctx, store.Staff, store.MailboxFilter{CustomerID: c.ID, Limit: store.All})
 	if err != nil {
 		return nil, err
 	}

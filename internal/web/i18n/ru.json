@@ -1097,6 +1097,7 @@
   "the host name must be a full name such as mail.example.com": "имя хоста должно быть полным, например mail.example.com",
   "the inactivity timeout must be 5–1440 minutes": "время бездействия должно быть 5–1440 минут",
   "the largest message must be 1–200 MB": "самое большое письмо должно быть 1–200 МБ",
+  "the list limit is too large (use store.All for every row)": "лимит списка слишком велик (для всех строк используйте store.All)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "ящик заполнен; выделите ему больше места и снова запустите импорт (скопированное остаётся)",
   "the message does not exist (any more)": "письма (больше) нет",
   "the message is too big for the webmail; open it in a mail program": "письмо слишком большое для веб-почты; откройте его в почтовой программе",

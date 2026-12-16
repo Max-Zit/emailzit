@@ -1097,6 +1097,7 @@
   "the host name must be a full name such as mail.example.com": "主机名必须是完整名称，例如 mail.example.com",
   "the inactivity timeout must be 5–1440 minutes": "空闲超时必须为 5–1440 分钟",
   "the largest message must be 1–200 MB": "最大邮件必须为 1–200 MB",
+  "the list limit is too large (use store.All for every row)": "列表上限过大（如需所有行请使用 store.All）",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "邮箱已满；请增加空间后重新开始导入（已复制的会保留）",
   "the message does not exist (any more)": "邮件不存在（或已不存在）",
   "the message is too big for the webmail; open it in a mail program": "邮件对网页邮箱来说太大；请在邮件程序中打开",

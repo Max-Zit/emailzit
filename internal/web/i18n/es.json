@@ -1097,6 +1097,7 @@
   "the host name must be a full name such as mail.example.com": "el nombre de host debe ser un nombre completo como mail.example.com",
   "the inactivity timeout must be 5–1440 minutes": "el tiempo de inactividad debe ser de 5–1440 minutos",
   "the largest message must be 1–200 MB": "el mensaje más grande debe ser de 1–200 MB",
+  "the list limit is too large (use store.All for every row)": "el límite de la lista es demasiado grande (use store.All para todas las filas)",
   "the mailbox is full; give it more space and start the import again (what is copied stays)": "el buzón está lleno; dele más espacio y vuelva a iniciar la importación (lo copiado se conserva)",
   "the message does not exist (any more)": "el mensaje no existe (ya)",
   "the message is too big for the webmail; open it in a mail program": "el mensaje es demasiado grande para el webmail; ábralo en un programa de correo",

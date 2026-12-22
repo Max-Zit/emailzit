@@ -260,6 +260,20 @@ func run() error {
 	}
 	if tok := readAuthPolicyToken(); tok != "" {
 		g := &authpolicy.Guard{Token: tok, Log: log}
+		// Which From address a signed-in mail user may use: Rspamd asks
+		// this for every authenticated message (the envelope sender is
+		// Postfix's business, the header is the milter's). Any error
+		// allows the message: a server that cannot ask must not stop mail.
+		g.Sender = func(login, from string) (bool, bool) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			known, allowed, err := st.MaySendAs(ctx, login, from)
+			if err != nil {
+				log.Warn("sender check", "login", login, "err", err)
+				return false, true
+			}
+			return known, allowed
+		}
 		if srv.Mail != nil {
 			hc := &mailhelper.Client{Socket: mailhelper.Socket}
 			g.Ban = func(ip netip.Addr, d time.Duration) {

@@ -64,3 +64,64 @@ func TestGuard(t *testing.T) {
 		t.Fatal("loopback blocked")
 	}
 }
+
+// TestSenderCheck: the endpoint Rspamd asks for the From header. Only a
+// known login with an address it may not use refuses a message; anything
+// else lets it through, because a mail server that cannot ask must not
+// stop mail.
+func TestSenderCheck(t *testing.T) {
+	g := &Guard{Token: "tok", Sender: func(login, from string) (bool, bool) {
+		if login != "ana@a.test" {
+			return false, false // not a mailbox of this server
+		}
+		return true, from == "ana@a.test"
+	}}
+	ask := func(body string) senderReply {
+		t.Helper()
+		r := httptest.NewRequest("POST", SenderPath, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("the sender check answered %d", w.Code)
+		}
+		var rep senderReply
+		if err := json.Unmarshal(w.Body.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := ask(`{"login":"ana@a.test","from":"ana@a.test"}`); !rep.Known || !rep.Allowed {
+		t.Errorf("her own address: %+v", rep)
+	}
+	if rep := ask(`{"login":"ana@a.test","from":"sef@a.test"}`); !rep.Known || rep.Allowed {
+		t.Errorf("a colleague's address: %+v", rep)
+	}
+	// a login that is not a mailbox here, and an empty one: not refused
+	for _, b := range []string{`{"login":"wordpress-7","from":"x@a.test"}`, `{"login":"","from":"x@a.test"}`, `{"from":"x@a.test"}`} {
+		if rep := ask(b); rep.Known {
+			t.Errorf("%s counts as a mailbox: %+v", b, rep)
+		}
+	}
+	// without a check wired up nothing is refused
+	off := &Guard{Token: "tok"}
+	r := httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":"sef@a.test"}`))
+	r.Header.Set("Authorization", "Bearer tok")
+	w := httptest.NewRecorder()
+	off.ServeHTTP(w, r)
+	var rep senderReply
+	if err := json.Unmarshal(w.Body.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Known || !rep.Allowed {
+		t.Errorf("with the check off: %+v", rep)
+	}
+	// and the wrong token reaches nothing
+	r = httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":"sef@a.test"}`))
+	r.Header.Set("Authorization", "Bearer wrong")
+	w = httptest.NewRecorder()
+	g.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Errorf("a wrong token answered %d", w.Code)
+	}
+}

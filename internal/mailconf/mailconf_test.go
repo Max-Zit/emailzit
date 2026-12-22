@@ -434,3 +434,48 @@ func TestRenderSubmissionGuards(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderSenderRule: the rule that keeps a signed-in mail user to its
+// own From address is written with the token of the loopback listener, and
+// is not written at all when there is no token to ask with.
+func TestRenderSenderRule(t *testing.T) {
+	base := Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key", Rspamd: true}
+	with := base
+	with.AuthPolicyToken = "abcdef0123456789abcdef0123456789"
+	files, err := Render(with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.Path] = string(f.Content)
+	}
+	lua := got[RspamdLua]
+	for _, want := range []string{
+		"task:get_user()",       // only messages of a signed-in user
+		`task:get_from("mime")`, // the HEADER, not the envelope
+		"http://" + SenderCheck + "/sender",
+		"Bearer abcdef0123456789abcdef0123456789",
+		`task:set_pre_result("reject"`,
+		"answer.known and not answer.allowed", // nothing else refuses
+	} {
+		if !strings.Contains(lua, want) {
+			t.Errorf("the sender rule lacks %q", want)
+		}
+	}
+	// Nothing of it is left as an unfilled template.
+	if strings.Contains(lua, "{{") {
+		t.Error("the sender rule was not rendered")
+	}
+	// Without a token there is nobody to ask, so no rule is installed.
+	files, err = Render(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if f.Path == RspamdLua && strings.Contains(string(f.Content), "set_pre_result") {
+			t.Error("the sender rule was installed without a token to ask with")
+		}
+	}
+}

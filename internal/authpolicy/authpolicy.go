@@ -37,7 +37,10 @@ type Guard struct {
 	Ban func(ip netip.Addr, d time.Duration)
 	// Allow are addresses never blocked (the server itself, admin networks).
 	Allow func(ip netip.Addr) bool
-	Now   func() time.Time
+	// Sender answers which From address a signed-in mail user may use
+	// (SenderPath); nil = that check is off and nothing is refused.
+	Sender MaySend
+	Now    func() time.Time
 
 	mu     sync.Mutex
 	ips    map[netip.Addr]*entry
@@ -77,6 +80,10 @@ func (g *Guard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	want := "Bearer " + g.Token
 	if g.Token == "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(want)) != 1 {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.URL.Path == SenderPath {
+		g.serveSender(w, r)
 		return
 	}
 	var req request
@@ -193,4 +200,54 @@ func (g *Guard) Unban(ip netip.Addr) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	delete(g.ips, ip)
+}
+
+// ---- which From address a signed-in mail user may use
+
+// SenderPath is the second thing this listener answers: Rspamd asks,
+// for an authenticated message, whether the login may put that address in
+// the From header. Postfix checks the ENVELOPE sender against the same
+// data (reject_sender_login_mismatch); the header is a milter's business,
+// and Rspamd is the only place that sees it.
+//
+// It is asked live instead of from a map, so a mailbox or a send-as alias
+// made a minute ago already works - a map would refuse legitimate mail
+// until it was next read.
+const SenderPath = "/sender"
+
+// MaySend reports whether a login may send as an address. known is false
+// when the login is not a mailbox of this server at all (mail from
+// websites names the hosting account, the HostZit relay signs in with a
+// login of its own): nothing is decided for those. nil = the check is off.
+type MaySend func(login, from string) (known, allowed bool)
+
+type senderRequest struct {
+	Login string `json:"login"`
+	From  string `json:"from"`
+}
+
+type senderReply struct {
+	// Allowed false with Known true is the only answer that refuses a
+	// message. Everything else - an unknown login, no check wired up, any
+	// error - allows it: a mail server that cannot ask must not stop mail.
+	Known   bool `json:"known"`
+	Allowed bool `json:"allowed"`
+}
+
+func (g *Guard) serveSender(w http.ResponseWriter, r *http.Request) {
+	var req senderRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	rep := senderReply{Allowed: true}
+	if g.Sender != nil {
+		login := strings.ToLower(strings.TrimSpace(req.Login))
+		from := strings.ToLower(strings.TrimSpace(req.From))
+		if login != "" && from != "" {
+			rep.Known, rep.Allowed = g.Sender(login, from)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(rep)
 }

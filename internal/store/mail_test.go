@@ -471,3 +471,58 @@ func TestDeleteMailboxCleansAliases(t *testing.T) {
 		t.Fatalf("the other mailbox: %v", err)
 	}
 }
+
+// MaySendAs is what Rspamd asks for the From HEADER of an authenticated
+// message; Postfix checks the envelope against the same data. A login that
+// is not a mailbox of this server (mail from websites, the HostZit relay)
+// is "not known", and nothing is decided for it.
+func TestMaySendAs(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	sc := Scope{CustomerID: f.a.ID}
+	// a second mailbox of the same customer and a send-as alias
+	_, err := f.st.CreateMailbox(ctx, sc, NewMailbox{DomainID: f.da.ID, LocalPart: "sef", Password: pw})
+	must(t, err)
+	_, err = f.st.CreateAlias(ctx, sc, f.da.ID, "info", []string{"ana@a.test"}, true)
+	must(t, err)
+	check := func(login, from string) (bool, bool) {
+		t.Helper()
+		known, allowed, err := f.st.MaySendAs(ctx, login, from)
+		must(t, err)
+		return known, allowed
+	}
+	// its own address, and the send-as alias
+	for _, from := range []string{"ana@a.test", "info@a.test"} {
+		if known, allowed := check("ana@a.test", from); !known || !allowed {
+			t.Errorf("ana may not send as %s (known %v)", from, known)
+		}
+	}
+	// a colleague of the SAME domain: this is the hole the rule closes
+	if known, allowed := check("ana@a.test", "sef@a.test"); !known || allowed {
+		t.Errorf("ana may send as her colleague sef@a.test (known %v)", known)
+	}
+	// another customer's address, and an address that does not exist
+	for _, from := range []string{"berta@b.test", "nobody@a.test"} {
+		if known, allowed := check("ana@a.test", from); !known || allowed {
+			t.Errorf("ana may send as %s", from)
+		}
+	}
+	// the case of the address does not matter
+	if known, allowed := check("Ana@A.test", "ANA@a.test"); !known || !allowed {
+		t.Errorf("the check depends on the case (known %v)", known)
+	}
+	// a login that is not a mailbox here: mail from websites names the
+	// hosting account, the HostZit relay has a login of its own
+	for _, login := range []string{"wordpress-7", "hostzit-relay-1@mail.example.com", ""} {
+		if known, _ := check(login, "anything@a.test"); known {
+			t.Errorf("%q counts as a mailbox of this server", login)
+		}
+	}
+	// a mailbox that cannot sign in at all is not known either (Postfix
+	// refuses its envelope sender, and it has no session to send with)
+	must(t, f.st.UpdateMailbox(ctx, Staff, f.ana.ID, MailboxUpdate{DisplayName: "", QuotaMB: f.ana.QuotaMB,
+		Disabled: true, PackageID: f.ana.PackageID}))
+	if known, _ := check("ana@a.test", "ana@a.test"); known {
+		t.Error("a disabled mailbox is still known to the sender check")
+	}
+}

@@ -379,6 +379,12 @@ const (
 	RspamdLocalDomains = "/etc/rspamd/emailzit/local_domains.map"
 	// RspamdRiskyMap holds the refused attachment types (one regular expression).
 	RspamdRiskyMap = "/etc/rspamd/emailzit/risky_extensions.map"
+	// RspamdLua is the rule that keeps a signed-in mail user to its own
+	// From address; Rspamd loads this file by itself.
+	RspamdLua = "/etc/rspamd/rspamd.local.lua"
+	// SenderCheck is where that rule asks the EmailZit server (the same
+	// loopback listener and token as Dovecot's sign-in guard).
+	SenderCheck = "127.0.0.1:10032"
 	// UnboundConf is the local DNS resolver's settings.
 	UnboundConf = "/etc/unbound/unbound.conf.d/emailzit.conf"
 	// MailboxSpamSieve is each mailbox's spam script (written by the mail
@@ -397,7 +403,9 @@ func rspamdFiles(s Settings) ([]File, error) {
 		Settings
 		RiskyMap        string
 		LocalDomainsMap string
-	}{s, RspamdRiskyMap, RspamdLocalDomains}
+		SenderCheck     string
+		SenderPath      string
+	}{s, RspamdRiskyMap, RspamdLocalDomains, SenderCheck, "/sender"}
 	var out []File
 	for _, n := range names {
 		b, err := render("rspamd/"+n, data)
@@ -412,6 +420,19 @@ func rspamdFiles(s Settings) ([]File, error) {
 	}
 	out = append(out, File{Path: RspamdRiskyMap, Mode: 0o644,
 		Content: []byte("# EmailZit: risky attachment types (written by the root helper)\n/^(" + strings.Join(RiskyExtensions, "|") + ")$/i\n")})
+	// The rule that keeps a signed-in mail user to its own From address.
+	// It needs the token of the loopback listener; without one there is
+	// nothing to ask, so the file is written empty instead of asking an
+	// address that answers nobody.
+	lua := []byte("-- EmailZit: the sender check is off (no token for the local listener).\n")
+	if s.AuthPolicyToken != "" {
+		b, err := render("rspamd/emailzit.lua", data)
+		if err != nil {
+			return nil, err
+		}
+		lua = b
+	}
+	out = append(out, File{Path: RspamdLua, Mode: 0o644, Content: lua})
 	if s.ClamAV {
 		for _, n := range []string{"antivirus.conf", "antivirus_group.conf"} {
 			b, err := render("rspamd/"+n, data)

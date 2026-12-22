@@ -1539,3 +1539,23 @@ func (s *Store) AliasByAddress(ctx context.Context, sc Scope, addr string) (*Ali
 	}
 	return a, nil
 }
+
+// MaySendAs answers whether a signed-in mail login may put the address
+// from in the From header. It is the same data Postfix uses for the
+// envelope sender (the view mta_sender_logins): the mailbox itself and
+// the addresses of its send-as aliases, of active customers only.
+//
+// known says whether this login appears in that view at all. A login that
+// does not is NOT a mailbox of this server - the socket for mail from
+// websites names the hosting account with XCLIENT, and the HostZit relay
+// signs in with a login of its own - and nothing about it is decided here.
+func (s *Store) MaySendAs(ctx context.Context, login, from string) (known, allowed bool, err error) {
+	login = strings.ToLower(strings.TrimSpace(login))
+	from = strings.ToLower(strings.TrimSpace(from))
+	if login == "" {
+		return false, false, nil
+	}
+	err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mta_sender_logins WHERE login=$1),
+		EXISTS(SELECT 1 FROM mta_sender_logins WHERE login=$1 AND sender=$2)`, login, from).Scan(&known, &allowed)
+	return known, allowed, err
+}

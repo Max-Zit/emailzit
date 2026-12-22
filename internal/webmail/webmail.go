@@ -351,23 +351,23 @@ func Parse(raw []byte) (*Message, error) {
 		body, _ := io.ReadAll(io.LimitReader(p.Body, MaxMessageSize))
 		switch ph := p.Header.(type) {
 		case *mail.InlineHeader:
-			ct, _, _ := ph.ContentType()
+			ct, params, _ := ph.ContentType()
 			switch {
 			case ct == "text/plain" && m.Text == "":
 				m.Text = string(body)
 			case ct == "text/html" && m.HTML == "":
 				m.HTML = string(body)
 			default:
-				name := ct
+				// An inline part has no Content-Disposition filename; its name,
+				// if it has one, is the name parameter of Content-Type.
+				name := partName("", params, ct)
 				m.Attachments = append(m.Attachments, &Attachment{Index: len(m.Attachments), Name: name, Type: ct, Size: len(body), data: body,
 					CID: strings.Trim(ph.Get("Content-Id"), "<>")})
 			}
 		case *mail.AttachmentHeader:
 			name, _ := ph.Filename()
-			ct, _, _ := ph.ContentType()
-			if name == "" {
-				name = "attachment"
-			}
+			ct, params, _ := ph.ContentType()
+			name = partName(name, params, "attachment")
 			m.Attachments = append(m.Attachments, &Attachment{Index: len(m.Attachments), Name: name, Type: ct, Size: len(body), data: body})
 		}
 	}
@@ -488,4 +488,23 @@ func smtpErr(err error) error {
 		msg = msg[i+2:]
 	}
 	return &SendError{Msg: msg}
+}
+
+// partName is the name an attachment is shown and saved under: what
+// Content-Disposition says, else the name parameter of Content-Type (many
+// mail programs put it only there), else the fallback. A name is reduced to
+// its last element so a crafted path cannot leave the download name.
+func partName(filename string, params map[string]string, fallback string) string {
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		name = strings.TrimSpace(params["name"])
+	}
+	name = strings.TrimSpace(strings.ReplaceAll(name, "\\", "/"))
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = strings.TrimSpace(name[i+1:])
+	}
+	if name == "" || name == "." || name == ".." {
+		return fallback
+	}
+	return name
 }

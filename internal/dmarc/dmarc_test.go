@@ -153,3 +153,39 @@ func TestRecordFlood(t *testing.T) {
 		t.Fatalf("late metadata: %v %+v", err, r)
 	}
 }
+
+// TestReportTimeRange: a report whose time range does not fit what we store
+// is refused when it is read, not when it is inserted — an insert that fails
+// makes Postfix keep the message in the queue and retry it for days.
+func TestReportTimeRange(t *testing.T) {
+	xml := func(begin, end, count string) string {
+		return `<?xml version="1.0"?><feedback><report_metadata><org_name>o</org_name><email>a@b.test</email>` +
+			`<report_id>1</report_id><date_range><begin>` + begin + `</begin><end>` + end + `</end></date_range></report_metadata>` +
+			`<policy_published><domain>a.test</domain><p>none</p></policy_published>` +
+			`<record><row><source_ip>192.0.2.1</source_ip><count>` + count + `</count>` +
+			`<policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>pass</spf></policy_evaluated></row>` +
+			`<identifiers><header_from>a.test</header_from></identifiers></record></feedback>`
+	}
+	// a sound report goes through
+	r, err := Parse(strings.NewReader(xml("1764547200", "1764633600", "3")))
+	if err != nil {
+		t.Fatalf("a sound report: %v", err)
+	}
+	if len(r.Records) != 1 || r.Records[0].Count != 3 {
+		t.Fatalf("records: %+v", r.Records)
+	}
+	// a time far outside the range is refused
+	for _, bad := range [][2]string{{"1", "2"}, {"253402300800", "253402300801"}, {"1764547200", "99999999999"}} {
+		if _, err := Parse(strings.NewReader(xml(bad[0], bad[1], "3"))); err == nil {
+			t.Errorf("accepted the time range %v", bad)
+		}
+	}
+	// a count that does not fit an int32 drops the row, not the report
+	r, err = Parse(strings.NewReader(xml("1764547200", "1764633600", "99999999999")))
+	if err != nil {
+		t.Fatalf("a report with one impossible row: %v", err)
+	}
+	if len(r.Records) != 0 {
+		t.Fatalf("the impossible row was kept: %+v", r.Records)
+	}
+}

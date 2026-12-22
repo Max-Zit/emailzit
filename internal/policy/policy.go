@@ -57,6 +57,10 @@ type instance struct {
 	n    int
 	seen time.Time
 	hold *sendcount.Hold
+	// refused is set once a recipient of this transaction was refused, so
+	// one message to many recipients counts as one refused attempt and not
+	// as one per recipient (an honest mistake must not block the mailbox).
+	refused bool
 }
 
 // abandoned is when a transaction that never reached DATA is forgotten
@@ -172,7 +176,7 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		s.mu.Unlock()
 		n := in.n + 1
 		if n > l.RcptPerMsg {
-			return s.refuse(ctx, user, l, "recipients per message", fmt.Sprintf("REJECT 5.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg))
+			return s.refuseOnce(ctx, key, in, user, l, "recipients per message", fmt.Sprintf("REJECT 5.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg))
 		}
 		// The counts of send_log miss the messages other sessions have let
 		// through but not logged yet: those are added from the holds.
@@ -198,7 +202,7 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 			if in.hold == nil {
 				h.Release()
 			}
-			return s.refuse(ctx, user, l, reason, action)
+			return s.refuseOnce(ctx, key, in, user, l, reason, action)
 		}
 		s.mu.Lock()
 		if s.count == nil {
@@ -255,4 +259,25 @@ func (s *Service) refuse(ctx context.Context, user string, l *store.SendLimits, 
 		}
 	}
 	return action
+}
+
+// refuseOnce records at most one refused attempt per SMTP transaction. One
+// message addressed to more recipients than the package allows is refused
+// for every one of them, and counting each refusal would block the mailbox
+// for abuse (AbuseThreshold) after a single honest mistake. The protection
+// against a mailbox that keeps TRYING is untouched: every new transaction
+// counts again.
+func (s *Service) refuseOnce(ctx context.Context, key string, in instance, user string, l *store.SendLimits, reason, action string) string {
+	if in.refused {
+		return action
+	}
+	s.mu.Lock()
+	if s.count == nil {
+		s.count = map[string]instance{}
+	}
+	// The hold of this transaction is kept as it is: it is released when the
+	// transaction ends or the janitor forgets it.
+	s.count[key] = instance{n: in.n, seen: time.Now(), hold: in.hold, refused: true}
+	s.mu.Unlock()
+	return s.refuse(ctx, user, l, reason, action)
 }

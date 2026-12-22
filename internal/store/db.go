@@ -171,3 +171,28 @@ func isUnique(err error) bool {
 func isFK(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "SQLSTATE 23503")
 }
+
+// IsDataError reports whether the database refused the DATA, not the
+// connection: a value that does not fit a column, a text that is too long,
+// a time out of range, a check that failed. Whoever stores something a
+// sender gave us needs the difference — data we cannot store must be
+// dropped, while a database that cannot be reached has to be tried again.
+func IsDataError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	for _, code := range []string{
+		"SQLSTATE 22001", // string too long
+		"SQLSTATE 22003", // numeric value out of range
+		"SQLSTATE 22007", // invalid datetime format
+		"SQLSTATE 22008", // datetime field overflow
+		"SQLSTATE 2200",  // other data exceptions (encoding, escape)
+		"SQLSTATE 23514", // check constraint
+	} {
+		if strings.Contains(s, code) {
+			return true
+		}
+	}
+	return false
+}

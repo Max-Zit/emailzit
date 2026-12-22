@@ -174,7 +174,37 @@ func (s *Store) ChangeMailboxPassword(ctx context.Context, id, oldPw, newPw, kee
 	if _, err := s.db.Exec(ctx, `UPDATE mailboxes SET web_password_hash=$2 WHERE id=$1`, id, h); err != nil {
 		return err
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1 AND token_hash<>$2`, id, keepSession)
+	if _, err := s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1 AND token_hash<>$2`, id, keepSession); err != nil {
+		return err
+	}
+	// The sessions are gone, but their webmail tokens are app passwords of
+	// their own: a token taken from one of them would keep working after the
+	// password change (IMAP and SMTP accept it). Only the token of the
+	// session that stays alive survives, as the staff path does it.
+	return s.dropWebmailTokens(ctx, id, keepSession)
+}
+
+// dropWebmailTokens removes the webmail tokens of a mailbox except the one
+// that belongs to the session keepSession (empty = every one of them).
+func (s *Store) dropWebmailTokens(ctx context.Context, mailboxID, keepSession string) error {
+	keep := ""
+	if keepSession != "" {
+		var sealed string
+		switch err := s.db.QueryRow(ctx, `SELECT webmail FROM mail_sessions WHERE token_hash=$1 AND mailbox_id=$2`,
+			keepSession, mailboxID).Scan(&sealed); {
+		case err == nil && sealed != "":
+			tok, err := s.box.open("mail_sessions.webmail", sealed)
+			if err != nil {
+				// The token cannot be read, so it cannot be kept either;
+				// every token goes and the webmail signs in again.
+				break
+			}
+			keep = HashAppPassword(tok)
+		case err != nil && !errors.Is(notFound(err), ErrNotFound):
+			return err
+		}
+	}
+	_, err := s.db.Exec(ctx, `DELETE FROM app_passwords WHERE kind='webmail' AND mailbox_id=$1 AND hash<>$2`, mailboxID, keep)
 	return err
 }
 

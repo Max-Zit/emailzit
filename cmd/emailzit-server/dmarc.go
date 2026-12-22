@@ -46,6 +46,13 @@ func runDMARCReport(dbURL, recipient string) int {
 	defer st.Close()
 	for _, r := range reps {
 		ok, err := st.SaveDMARCReport(ctx, domain, r)
+		if store.IsDataError(err) {
+			// The report holds something we cannot store. Asking Postfix to
+			// try again would keep it in the queue for days and never work:
+			// a broken report is dropped, like a message without a report.
+			fmt.Fprintln(os.Stderr, "dmarc-report: dropped, the report does not fit what we store:", err)
+			continue
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "dmarc-report:", err)
 			return exTempFail

@@ -238,6 +238,11 @@ const (
 	PostfixMaps   = "/etc/postfix/emailzit"
 	// RelayPasswordFile holds the smart host login (root only).
 	RelayPasswordFile = "/etc/postfix/emailzit/relay_passwd" // #nosec G101 -- a file path, not a password
+	// NullSenderFile refuses MAIL FROM:<> on the submission ports: Postfix
+	// does not apply reject_sender_login_mismatch to a null sender, so
+	// without this a signed-in mailbox could put any From header on the
+	// message and have it DKIM-signed with that domain's key.
+	NullSenderFile = "/etc/postfix/emailzit/null_sender"
 	// RouteFile holds the way out of single recipient domains; it is read
 	// through proxymap, because trivial-rewrite is chrooted.
 	RouteFile = "/etc/postfix/emailzit/routes"
@@ -304,6 +309,10 @@ func Render(s Settings) ([]File, error) {
 		out = append(out, File{Path: PostfixMaps + "/" + m.name + ".cf", Mode: 0o640, Content: b.Bytes()})
 	}
 	out = append(out, File{Path: PostfixOpenSSL, Mode: 0o644, Content: []byte(postfixOpenSSL)})
+	// The access map that refuses the null sender; Postfix looks the empty
+	// sender up as the literal "<>" (access(5)).
+	out = append(out, File{Path: NullSenderFile, Mode: 0o644,
+		Content: []byte("# EmailZit: written by the root helper; changes are overwritten.\n<>\tREJECT 5.7.1 An empty sender is not accepted on this port\n")})
 	if s.RelayUser != "" {
 		// the relay's login, readable by root only; Postfix reads it before
 		// dropping privileges

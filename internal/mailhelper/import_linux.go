@@ -59,9 +59,23 @@ func (s *Server) importMail(ctx context.Context, r Request) (*ImportResult, erro
 		}
 	}()
 	unknown := map[string]bool{}
+	// An archive trusts nobody for its size: the tar header says how large a
+	// file is and nothing caps the total, so a small archive of zeros could
+	// fill /var/vmail for every customer on the server. The free space is
+	// read again every so often while the import runs.
+	var sinceCheck int64
+	if err := s.spaceLeft(); err != nil {
+		return nil, err
+	}
 	err = mailimport.Each(f, r.Format, func(addr, rel string, h *tar.Header, body io.Reader) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if sinceCheck += h.Size; sinceCheck >= spaceCheckEvery {
+			sinceCheck = 0
+			if err := s.spaceLeft(); err != nil {
+				return err
+			}
 		}
 		b, ok := boxes[addr]
 		if !ok {
@@ -197,4 +211,28 @@ func openImport(base, customer, name string) (*os.File, error) {
 		return nil, errors.New("not a regular file")
 	}
 	return f, nil
+}
+
+// SpaceReserve is how much room has to stay free on /var/vmail: an import
+// stops before the disk is full, because a mail server with no space left
+// takes no mail for anybody and is hard to put right from the panel.
+const SpaceReserve = 2 << 30 // 2 GiB
+
+// spaceCheckEvery is how much imported data passes between two looks at the
+// free space.
+const spaceCheckEvery = 64 << 20 // 64 MiB
+
+// spaceLeft reports an error when /var/vmail has less than SpaceReserve
+// free. A file system that cannot be read is not held against the import.
+func (s *Server) spaceLeft() error {
+	var st unix.Statfs_t
+	if err := unix.Statfs(s.VMail, &st); err != nil {
+		return nil
+	}
+	free := st.Bavail * uint64(st.Bsize)
+	if free >= SpaceReserve {
+		return nil
+	}
+	return fmt.Errorf("the import was stopped: only %d MB are free on the mail storage, and at least %d MB have to stay free",
+		free/(1<<20), uint64(SpaceReserve)/(1<<20))
 }

@@ -123,6 +123,9 @@ authorized_mailq_users = root
 authorized_flush_users = root
 smtpd_soft_error_limit = 5
 smtpd_hard_error_limit = 10
+# Used by the submission ports in master.cf (it cannot hold a value with
+# spaces): refuses an empty envelope sender, which Postfix looks up as "<>".
+emailzit_no_null_sender = check_sender_access texthash:/etc/postfix/emailzit/null_sender
 {{- if .PolicySocket}}
 emailzit_policy = check_policy_service unix:{{.PolicySocket}}
 {{- end}}

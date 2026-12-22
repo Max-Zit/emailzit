@@ -163,10 +163,12 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 	if err != nil {
 		return 0, 0, err
 	}
+	// The folder is made first, so an empty folder of the old mailbox comes
+	// along too: a user who sorts mail into folders expects to find them all.
+	_ = s.c.Create(to) // exists already, or created now
 	if st.Messages == 0 {
 		return 0, 0, nil
 	}
-	_ = s.c.Create(to) // exists already, or created now
 	have, err := s.messageIDs(to)
 	if err != nil {
 		return 0, 0, err
@@ -192,7 +194,31 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 			raw   []byte
 		}
 		var list []msg
+		var held int64
+		// append what has been read so far and let go of it: a batch of 50
+		// messages of up to 50 MB each would otherwise be 2.5 GB in the
+		// panel's memory at once.
+		flush := func() error {
+			for _, m := range list {
+				if err := s.c.Append(to, m.flags, m.date, bytes.NewReader(m.raw)); err != nil {
+					if strings.Contains(strings.ToUpper(err.Error()), "QUOTA") {
+						return errors.New("the mailbox is full; give it more space and start the import again (what is copied stays)")
+					}
+					return err
+				}
+				copied++
+			}
+			list, held = nil, 0
+			return nil
+		}
+		var fetchErr error
 		for m := range ch {
+			if fetchErr != nil {
+				// An append failed: the rest of the batch is read off the
+				// channel and dropped, so the fetch can finish and the error
+				// is reported below instead of being buried.
+				continue
+			}
 			id := msgKey(m)
 			if id != "" && have[id] {
 				skipped++
@@ -211,21 +237,24 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 				}
 			}
 			list = append(list, msg{flags, m.InternalDate, raw})
+			held += int64(len(raw))
 			if id != "" {
 				have[id] = true
+			}
+			if held >= maxHeldBytes && fetchErr == nil {
+				// The channel keeps being drained to the end either way: the
+				// fetch of this batch has to finish before the next one.
+				fetchErr = flush()
 			}
 		}
 		if err := <-done; err != nil {
 			return copied, skipped, err
 		}
-		for _, m := range list {
-			if err := s.c.Append(to, m.flags, m.date, bytes.NewReader(m.raw)); err != nil {
-				if strings.Contains(strings.ToUpper(err.Error()), "QUOTA") {
-					return copied, skipped, errors.New("the mailbox is full; give it more space and start the import again (what is copied stays)")
-				}
-				return copied, skipped, err
-			}
-			copied++
+		if fetchErr != nil {
+			return copied, skipped, fetchErr
+		}
+		if err := flush(); err != nil {
+			return copied, skipped, err
 		}
 		progress(nf, copiedBefore+copied, skippedBefore+skipped)
 	}
@@ -273,3 +302,8 @@ func msgKey(m *imap.Message) string {
 	}
 	return fmt.Sprintf("x:%d|%s|%s|%d", m.Envelope.Date.Unix(), from, m.Envelope.Subject, m.Size)
 }
+
+// maxHeldBytes is how much of a batch is kept in memory before it is written
+// into the new mailbox. Without it a batch of 50 messages of up to
+// MaxImportSize each would be 2.5 GB in the panel's memory at once.
+const maxHeldBytes = 64 << 20

@@ -11,6 +11,7 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"math"
 	"mime"
 	"mime/multipart"
 	"mime/quotedprintable"
@@ -327,6 +328,12 @@ func Parse(r io.Reader) (*Report, error) {
 	if rep.ID == "" || rep.Domain == "" || meta.Range.Begin <= 0 || meta.Range.End < meta.Range.Begin {
 		return nil, errors.New("not a DMARC aggregate report")
 	}
+	// A time outside this range does not fit the column it is stored in, and
+	// an insert that fails makes the pipe answer a temporary failure, so
+	// Postfix would keep the report in the queue and retry it for days.
+	if meta.Range.Begin < minReportTime || meta.Range.End > maxReportTime {
+		return nil, errors.New("the report covers a time outside what we store")
+	}
 	rep.Begin, rep.End = time.Unix(meta.Range.Begin, 0).UTC(), time.Unix(meta.Range.End, 0).UTC()
 	return rep, nil
 }
@@ -334,7 +341,9 @@ func Parse(r io.Reader) (*Report, error) {
 // record checks and cleans one row; false = not usable.
 func (x *xmlRecord) record() (Record, bool) {
 	ip, err := netip.ParseAddr(strings.TrimSpace(x.Row.SourceIP))
-	if err != nil || x.Row.Count < 0 {
+	// A count that does not fit an int32 would make the insert fail and the
+	// whole report be retried for days; such a row is simply not usable.
+	if err != nil || x.Row.Count < 0 || x.Row.Count > math.MaxInt32 {
 		return Record{}, false
 	}
 	return Record{SourceIP: ip.Unmap(), Count: x.Row.Count,
@@ -357,3 +366,11 @@ func clean(s string, max int) string {
 	}
 	return strings.ToValidUTF8(s, "")
 }
+
+// The time a report may cover: 2000-01-01 to 2100-01-01. Outside it the
+// value does not fit the column, and a report nobody can store must be
+// refused for good instead of being kept in the mail queue.
+const (
+	minReportTime = 946684800  // 2000-01-01T00:00:00Z
+	maxReportTime = 4102444800 // 2100-01-01T00:00:00Z
+)

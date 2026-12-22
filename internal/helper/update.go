@@ -269,7 +269,7 @@ func (h *Helper) healthy(ctx context.Context, version string) error {
 	var last error
 	for time.Now().Before(deadline) {
 		var info ServerInfo
-		if b, err := os.ReadFile(filepath.Join(h.dir(), ServerFile)); err == nil && json.Unmarshal(b, &info) == nil && info.Version == version {
+		if b, err := readSmallFile(filepath.Join(h.dir(), ServerFile), 4096); err == nil && json.Unmarshal(b, &info) == nil && info.Version == version {
 			_, port, err := net.SplitHostPort(info.MgmtListen)
 			if err == nil {
 				resp, err := hc.Get("https://" + net.JoinHostPort("127.0.0.1", port) + "/login")
@@ -326,4 +326,25 @@ func socketDB(dbURL string) (db, socket string, ok bool) {
 		return "", "", false
 	}
 	return strings.TrimPrefix(u.Path, "/"), u.Query().Get("host"), true
+}
+
+// readSmallFile reads at most max bytes of a regular file that is not a
+// symbolic link. The files the helper reads lie in a directory the console
+// user owns, and the helper is root: a planted symlink would make root read
+// something else, and a FIFO would make the read block for ever (the update
+// would hang on the health check).
+func readSmallFile(path string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|noFollow|noBlock, 0) // #nosec G304 -- a fixed path of the helper
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	return io.ReadAll(io.LimitReader(f, max))
 }

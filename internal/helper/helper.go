@@ -121,11 +121,18 @@ func (h *Helper) logf(format string, args ...any) {
 // Handle processes a pending request, if any.
 func (h *Helper) Handle(ctx context.Context) error {
 	reqPath := filepath.Join(h.dir(), RequestFile)
-	b, err := os.ReadFile(reqPath) // #nosec G304 -- the console's helper directory
+	// This runs as root and the directory belongs to the console user: a
+	// symbolic link would make root read a file of its choosing, and a FIFO
+	// would make the helper wait for ever. One byte over the limit is read
+	// so a request that is too large is still refused rather than cut.
+	b, err := readSmallFile(reqPath, 64<<10+1)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
+		// Whatever it is, it is not a request: take it out of the way, or
+		// the helper would trip over it at every round.
+		_ = os.Remove(reqPath)
 		return err
 	}
 	// Remove it first: a request is handled once, even if it fails.

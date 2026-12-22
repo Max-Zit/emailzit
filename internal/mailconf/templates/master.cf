@@ -6,7 +6,18 @@ smtpd     pass  -       -       y       -       -       smtpd
 dnsblog   unix  -       -       y       -       0       dnsblog
 tlsproxy  unix  -       -       y       -       0       tlsproxy
 # submission with STARTTLS (587) and over TLS (465): signed-in mail
-# programs only, each login may send only from its own addresses
+# programs only, each login may send only from its own addresses.
+#
+# Two things are not where one would look for them:
+#  * An empty envelope sender (MAIL FROM:<>) is refused here. Postfix does
+#    not apply reject_sender_login_mismatch to a null sender, so without
+#    this a signed-in mailbox could send with any From header it liked and
+#    the message would be signed with THAT domain's DKIM key. A bounce has
+#    a null sender, but a mail program never submits one.
+#  * The sending limits are counted in smtpd_end_of_data_restrictions,
+#    which fires for DATA and for BDAT (CHUNKING) alike; in
+#    smtpd_data_restrictions a client that sends with BDAT is never
+#    counted at all, so the hourly and daily limits never bite.
 submission inet n       -       y       -       -       smtpd
   -o syslog_name=postfix/submission
   -o smtpd_tls_security_level=encrypt
@@ -14,10 +25,11 @@ submission inet n       -       y       -       -       smtpd
   -o smtpd_tls_auth_only=yes
   -o smtpd_client_restrictions=permit_sasl_authenticated,reject
   -o smtpd_helo_restrictions=
-  -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch,permit_sasl_authenticated,reject
+  -o smtpd_sender_restrictions=$emailzit_no_null_sender,reject_non_fqdn_sender,reject_sender_login_mismatch,permit_sasl_authenticated,reject
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,reject_unknown_recipient_domain,{{if .PolicySocket}}$emailzit_policy,{{end}}permit_sasl_authenticated,reject
-  -o smtpd_data_restrictions=reject_unauth_pipelining{{if .PolicySocket}},$emailzit_policy{{end}}
+  -o smtpd_data_restrictions=reject_unauth_pipelining{{if .PolicySocket}}
+  -o smtpd_end_of_data_restrictions=$emailzit_policy{{end}}
   -o smtpd_client_message_rate_limit=0
   -o milter_macro_daemon_name=ORIGINATING
 submissions inet n      -       y       -       -       smtpd
@@ -27,10 +39,11 @@ submissions inet n      -       y       -       -       smtpd
   -o smtpd_sasl_auth_enable=yes
   -o smtpd_client_restrictions=permit_sasl_authenticated,reject
   -o smtpd_helo_restrictions=
-  -o smtpd_sender_restrictions=reject_non_fqdn_sender,reject_sender_login_mismatch,permit_sasl_authenticated,reject
+  -o smtpd_sender_restrictions=$emailzit_no_null_sender,reject_non_fqdn_sender,reject_sender_login_mismatch,permit_sasl_authenticated,reject
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
   -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,reject_unknown_recipient_domain,{{if .PolicySocket}}$emailzit_policy,{{end}}permit_sasl_authenticated,reject
-  -o smtpd_data_restrictions=reject_unauth_pipelining{{if .PolicySocket}},$emailzit_policy{{end}}
+  -o smtpd_data_restrictions=reject_unauth_pipelining{{if .PolicySocket}}
+  -o smtpd_end_of_data_restrictions=$emailzit_policy{{end}}
   -o smtpd_client_message_rate_limit=0
   -o milter_macro_daemon_name=ORIGINATING
 # mail from websites (emailzit-sendmail): only the EmailZit server reaches

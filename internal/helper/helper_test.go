@@ -200,3 +200,34 @@ func TestTimeZoneAndNetwork(t *testing.T) {
 		t.Fatalf("gateway outside the network: %+v", r)
 	}
 }
+
+// TestReadSmallFileRefusesLink: the helper runs as root and reads out of a
+// directory the console user owns, so it must never follow a symbolic link
+// there, never read a file that is not a regular file, and never read more
+// than the limit.
+func TestReadSmallFileRefusesLink(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	if err := os.WriteFile(real, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := readSmallFile(real, 1024); err != nil || string(b) != "hello" {
+		t.Fatalf("a regular file: %q %v", b, err)
+	}
+	if b, err := readSmallFile(real, 2); err != nil || string(b) != "he" {
+		t.Fatalf("the limit does not hold: %q %v", b, err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symbolic links are not available here: %v", err)
+	}
+	if _, err := readSmallFile(link, 1024); err == nil {
+		t.Fatal("a symbolic link was followed")
+	}
+	if _, err := readSmallFile(filepath.Join(dir, "nothing"), 1024); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if _, err := readSmallFile(dir, 1024); err == nil {
+		t.Fatal("a directory was read as a request")
+	}
+}

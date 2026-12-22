@@ -327,12 +327,19 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 		s.undo(ctx, old, files)
 		return fmt.Errorf("doveconf: %s", firstLine(out, err))
 	}
-	for _, svc := range []string{"postfix", "dovecot"} {
+	services := []string{"postfix", "dovecot"}
+	for i, svc := range services {
 		if out, err := s.Run(ctx, "systemctl", "reload-or-restart", svc); err != nil {
 			if !s.undo(ctx, old, files) {
 				return ctx.Err()
 			}
-			_, _ = s.Run(ctx, "systemctl", "reload-or-restart", svc)
+			// Every service up to this one has already loaded the new
+			// configuration, so each of them has to read the restored files
+			// again — otherwise Postfix keeps running a configuration that is
+			// no longer on disk.
+			for _, done := range services[:i+1] {
+				_, _ = s.Run(ctx, "systemctl", "reload-or-restart", done)
+			}
 			return fmt.Errorf("%s: %s", svc, firstLine(out, err))
 		}
 	}
@@ -518,7 +525,14 @@ func (s *Server) trash(ctx context.Context, r Request) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	return os.Rename(src, dst)
+	if err := os.Rename(src, dst); err != nil {
+		return err
+	}
+	// rename(2) keeps the modification time of the mail; the purge reads the
+	// time out of the name, and this is the belt for it.
+	now := time.Now()
+	_ = os.Chtimes(dst, now, now)
+	return nil
 }
 
 // ---- usage
@@ -605,12 +619,51 @@ func (s *Server) purgeTrash() {
 	if err != nil {
 		return
 	}
+	now := time.Now().UTC()
 	for _, e := range list {
 		info, err := e.Info()
-		if err == nil && time.Since(info.ModTime()) > 7*24*time.Hour {
+		if err != nil {
+			continue
+		}
+		age, ok := trashAge(e.Name(), info.ModTime().UTC(), now)
+		if !ok {
+			// A folder from before this version, or a name nobody wrote:
+			// fall back to the modification time, which is all there is.
+			age = now.Sub(info.ModTime().UTC())
+		}
+		if age > TrashKeep {
 			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
+}
+
+// TrashKeep is how long deleted mail stays in /var/vmail/.trash.
+const TrashKeep = 7 * 24 * time.Hour
+
+// trashAge reads how long a folder has been in the trash out of the name it
+// was given when it was moved there (20060102T150405-...). The modification
+// time alone cannot be used: rename(2) does not touch it, so a mailbox whose
+// mail had not changed for a week would be purged on the next round instead
+// of after 7 days.
+func trashAge(name string, mod time.Time, now time.Time) (time.Duration, bool) {
+	stamp := name
+	if i := strings.Index(stamp, "-"); i > 0 {
+		stamp = stamp[:i]
+	}
+	t, err := time.ParseInLocation("20060102T150405", stamp, time.UTC)
+	if err != nil {
+		return 0, false
+	}
+	if t.After(now) {
+		return 0, true
+	}
+	age := now.Sub(t)
+	if a := now.Sub(mod); a >= 0 && a < age {
+		// The folder was written after the move (an interrupted purge, mail
+		// copied back): the younger of the two decides.
+		age = a
+	}
+	return age, true
 }
 
 // Start applies the configuration once (at the start of the service).

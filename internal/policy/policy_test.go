@@ -76,9 +76,11 @@ func TestLimits(t *testing.T) {
 	if a := s.Decide(ctx, req("RCPT", "i2", 0)); !strings.HasPrefix(a, "DEFER_IF_PERMIT 4.7.1") {
 		t.Fatalf("over the hour: %s", a)
 	}
-	// a spam run keeps trying: blocked at the threshold
+	// a spam run keeps trying: blocked at the threshold. Every attempt is its
+	// own transaction — within ONE transaction only the first refusal counts
+	// (one message to many recipients must not block the mailbox).
 	for i := 0; i < AbuseThreshold; i++ {
-		s.Decide(ctx, req("RCPT", "i3", 0))
+		s.Decide(ctx, req("RCPT", fmt.Sprintf("spam%d", i), 0))
 	}
 	if !f.blocked || blocked != "ana@a.test" {
 		t.Fatal("not blocked after the abuse threshold")
@@ -164,5 +166,39 @@ func TestBlockAboveThreshold(t *testing.T) {
 	s.refuse(context.Background(), "ana@a.test", &f.l, "per hour", "x")
 	if notices != 1 {
 		t.Fatalf("%d notices", notices)
+	}
+}
+
+// TestOneRefusalPerMessage: a message to far more recipients than the package
+// allows is refused for every recipient, but counts as ONE refused attempt —
+// otherwise a single honest mistake blocks the mailbox for abuse.
+func TestOneRefusalPerMessage(t *testing.T) {
+	f := &fakeStore{l: store.SendLimits{MailboxID: "m", PerHour: 1000, PerDay: 1000, CustomerPerHour: 1000, RcptPerMsg: 3}}
+	var blocked string
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Blocked: func(a, r string) { blocked = a }}
+	ctx := context.Background()
+	for i := 0; i < 3; i++ {
+		if a := s.Decide(ctx, req("RCPT", "one", 0)); a != "DUNNO" {
+			t.Fatalf("recipient %d: %s", i+1, a)
+		}
+	}
+	// 200 recipients over the limit, all in the same transaction
+	for i := 0; i < 200; i++ {
+		if a := s.Decide(ctx, req("RCPT", "one", 0)); !strings.HasPrefix(a, "REJECT 5.5.3") {
+			t.Fatalf("recipient over the limit %d: %s", i, a)
+		}
+	}
+	if f.refused != 1 {
+		t.Fatalf("refused attempts logged: %d, want 1", f.refused)
+	}
+	if f.blocked || blocked != "" {
+		t.Fatal("the mailbox was blocked by one message over the limit")
+	}
+	// the next transaction counts again
+	for i := 0; i < 4; i++ {
+		s.Decide(ctx, req("RCPT", "two", 0))
+	}
+	if f.refused != 2 {
+		t.Fatalf("refused attempts after a second message: %d, want 2", f.refused)
 	}
 }

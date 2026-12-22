@@ -203,10 +203,12 @@ func (s *Server) handleWebmailCompose(w http.ResponseWriter, r *http.Request) {
 					c.To = orig.From
 				}
 				if d.Mode == "replyall" {
-					c.Cc = strings.Trim(strings.Join([]string{orig.To, orig.Cc}, ", "), ", ")
+					// Not the user's own address, not the one the reply already
+					// goes to, and nobody twice.
+					c.Cc = webmail.ReplyCc(orig.To, orig.Cc, m.Address, c.To)
 				}
 				c.InReplyTo = orig.MessageID
-				c.References = strings.TrimSpace(orig.References + " <" + orig.MessageID + ">")
+				c.References = webmail.References(orig.References, orig.MessageID)
 				c.Text = webmail.Quote(orig)
 			}
 			c.Subject = subj

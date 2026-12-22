@@ -386,3 +386,51 @@ func TestRenderSpamhaus(t *testing.T) {
 		}
 	}
 }
+
+// TestRenderSubmissionGuards keeps the two things a stolen or misused
+// mailbox would otherwise exploit on the submission ports: a null sender
+// (which Postfix does not match against the login, so rspamd would sign
+// the message with the From domain's key) and sending with BDAT past the
+// policy service that counts the sending limits.
+func TestRenderSubmissionGuards(t *testing.T) {
+	s := Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key",
+		PolicySocket: "emailzit/policy", Rspamd: true}
+	files, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range files {
+		got[f.Path] = string(f.Content)
+	}
+	main, master := got[PostfixMain], got[PostfixMaster]
+	if !strings.Contains(main, "emailzit_no_null_sender = check_sender_access texthash:"+NullSenderFile) {
+		t.Error("main.cf does not define the null sender map")
+	}
+	null := got[NullSenderFile]
+	if !strings.Contains(null, "<>\tREJECT") {
+		t.Errorf("the null sender map does not refuse <>: %q", null)
+	}
+	// Both submission ports (587 and 465): the null sender refusal stands
+	// BEFORE the login check, and the policy is at the end of the message.
+	if n := strings.Count(master, "-o smtpd_sender_restrictions=$emailzit_no_null_sender,reject_non_fqdn_sender,reject_sender_login_mismatch"); n != 2 {
+		t.Errorf("submission ports with the null sender refusal: %d, want 2", n)
+	}
+	if n := strings.Count(master, "-o smtpd_end_of_data_restrictions=$emailzit_policy"); n != 2 {
+		t.Errorf("submission ports counting at the end of the message: %d, want 2", n)
+	}
+	// ... and not in smtpd_data_restrictions, which BDAT skips and which
+	// would otherwise count the same message twice.
+	for _, line := range strings.Split(master, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "-o smtpd_data_restrictions=") && strings.Contains(line, "emailzit_policy") {
+			t.Errorf("the policy still hangs on DATA: %q", line)
+		}
+	}
+	// rspamd never signs a message whose envelope sender is empty.
+	for _, p := range []string{RspamdLocal + "/dkim_signing.conf", RspamdLocal + "/arc.conf"} {
+		if !strings.Contains(got[p], "allow_envfrom_empty = false;") {
+			t.Errorf("%s signs mail with an empty envelope sender", p)
+		}
+	}
+}

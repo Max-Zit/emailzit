@@ -94,13 +94,14 @@ func (d *Draft) Build(host string) ([]byte, []string, error) {
 	var buf bytes.Buffer
 	text := strings.ReplaceAll(d.Text, "\r\n", "\n")
 	if len(d.Files) == 0 {
-		var th gomail.InlineHeader
-		th.Set("Content-Type", "text/plain; charset=utf-8")
+		// The single-part message is written with this very header, so the content
+		// type has to be on it: without it a receiver reads the body as us-ascii
+		// and every non-ascii letter is broken.
+		h.Set("Content-Type", "text/plain; charset=utf-8")
 		w, err := gomail.CreateSingleInlineWriter(&buf, h)
 		if err != nil {
 			return nil, nil, err
 		}
-		_ = th
 		if _, err := io.WriteString(w, text); err != nil {
 			return nil, nil, err
 		}
@@ -176,4 +177,86 @@ func (m *Message) Body() string {
 		return m.Text
 	}
 	return HTMLToText(m.HTML)
+}
+
+// ReplyCc builds the Cc of a reply to everybody: the original To and Cc
+// together, without the addresses in skip (the user's own address and the
+// recipient the reply already goes to) and without repeating an address.
+// An address that cannot be parsed is left out rather than carried over.
+func ReplyCc(origTo, origCc string, skip ...string) string {
+	seen := make(map[string]bool, len(skip)+4)
+	for _, s := range skip {
+		for _, a := range parseLoose(s) {
+			seen[strings.ToLower(a.Address)] = true
+		}
+	}
+	var out []string
+	for _, list := range []string{origTo, origCc} {
+		for _, a := range parseLoose(list) {
+			k := strings.ToLower(a.Address)
+			if k == "" || seen[k] {
+				continue
+			}
+			seen[k] = true
+			out = append(out, (&mail.Address{Name: a.Name, Address: a.Address}).String())
+		}
+	}
+	return strings.Join(out, ", ")
+}
+
+// parseLoose reads what it can out of an address list: a header written by
+// somebody else may hold one address we understand next to one we do not.
+func parseLoose(list string) []*mail.Address {
+	if l, err := ParseAddresses(list); err == nil {
+		return l
+	}
+	var out []*mail.Address
+	for _, part := range splitAddressList(list) {
+		if l, err := mail.ParseAddressList(part); err == nil {
+			out = append(out, l...)
+		}
+	}
+	return out
+}
+
+// splitAddressList cuts an address list on the commas that are not inside a
+// quoted name or an angle-bracketed address.
+func splitAddressList(list string) []string {
+	var out []string
+	var b strings.Builder
+	var quoted, angled bool
+	for _, r := range list {
+		switch {
+		case r == '"' && !angled:
+			quoted = !quoted
+			b.WriteRune(r)
+		case r == '<' && !quoted:
+			angled = true
+			b.WriteRune(r)
+		case r == '>' && !quoted:
+			angled = false
+			b.WriteRune(r)
+		case r == ',' && !quoted && !angled:
+			out = append(out, b.String())
+			b.Reset()
+		default:
+			b.WriteRune(r)
+		}
+	}
+	if s := strings.TrimSpace(b.String()); s != "" {
+		out = append(out, s)
+	}
+	return out
+}
+
+// References builds the References header of a reply: what the original
+// carried, plus its Message-ID. A message without a Message-ID adds nothing —
+// an empty <> in References makes threading worse, not better.
+func References(origRefs, origMessageID string) string {
+	refs := strings.Join(strings.Fields(strings.ReplaceAll(origRefs, "\r", " ")), " ")
+	id := strings.Trim(strings.TrimSpace(origMessageID), "<> ")
+	if id == "" {
+		return refs
+	}
+	return strings.TrimSpace(refs + " <" + id + ">")
 }

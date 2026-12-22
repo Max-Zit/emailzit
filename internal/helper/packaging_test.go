@@ -126,3 +126,41 @@ func TestInstallerVerifiesSignature(t *testing.T) {
 		t.Error("install.sh still trusts SHA256SUMS")
 	}
 }
+
+// TestApplianceISOCarriesWhatTheInstallerNeeds: the installer script of
+// the appliance runs inside the new system from the files the ISO carries,
+// and the ISO is built from a hand-written list. A file added to the
+// script but not to that list makes the installation stop halfway with
+// "Failed to run preseeded command" - on a screen nobody is watching,
+// hours into an image build (2026-12-22, the two files of the admin
+// password).
+func TestApplianceISOCarriesWhatTheInstallerNeeds(t *testing.T) {
+	dir := filepath.Join("..", "..", "packaging", "appliance")
+	script, err := os.ReadFile(filepath.Join(dir, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	iso, err := os.ReadFile(filepath.Join(dir, "build-iso.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// every `install -m 0644 <file> <somewhere>` of the script
+	want := regexp.MustCompile(`(?m)^install -m [0-7]{4} ([^ ]+) `)
+	found := 0
+	for _, m := range want.FindAllStringSubmatch(string(script), -1) {
+		name := m[1]
+		if strings.ContainsAny(name, "/$") {
+			continue // not a file of the ISO
+		}
+		found++
+		if !strings.Contains(string(iso), `"$src"/`+name+` `) && !strings.Contains(string(iso), `"$src"/`+name+`"`) {
+			t.Errorf("install.sh installs %s, but build-iso.sh does not put it on the ISO", name)
+		}
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("install.sh installs %s, which is not in packaging/appliance: %v", name, err)
+		}
+	}
+	if found < 8 {
+		t.Errorf("only %d files read out of install.sh; the test no longer reads it", found)
+	}
+}

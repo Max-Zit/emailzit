@@ -88,6 +88,11 @@ func TestAPIReadScope(t *testing.T) {
 		{"POST", "/api/v1/customers/" + c.ID + "/export"},
 		{"POST", "/api/v1/customers/" + c.ID + "/sso"},
 		{"GET", "/api/v1/customers/" + c.ID + "/exports/anything.tar.gz"},
+		// The audit shows who did what, with the names of administrators
+		// and of customers, so it has a permission of its own and "read"
+		// is not it. In 0.16.0 it was registered with the wrong helper
+		// and every read token opened it.
+		{"GET", "/api/v1/audit"},
 	} {
 		if code, _ := call(t, h, w.method, w.path, tok, `{"name":"X","package":"rd"}`); code != 403 {
 			t.Errorf("%s %s with the read scope: %d, want 403", w.method, w.path, code)

@@ -27,9 +27,17 @@ func TestCleanupOfOldMail(t *testing.T) {
 	s.Mail = mail
 	// the store stamps the notices with the time of the database, so the
 	// clock of the test stays next to the real one and only moves forward
-	now := time.Now()
-	if h := now.Hour(); h < cleanupHour+1 {
-		now = now.Add(time.Duration(cleanupHour+1-h) * time.Hour)
+	// The test's clock is pinned to an hour the clean-up runs in and must
+	// still be AT OR AFTER the real one, because the store stamps the
+	// notices with the database's time. Nudging the real hour forward is
+	// not enough: at 23:xx the +3 h and +25 h of the sub-test below both
+	// land before cleanupHour, and the second one never runs (it failed
+	// for exactly one hour a day until 2026-12-22). The next cleanupHour+1
+	// always lands on 03 h and 01 h past it instead.
+	real := time.Now()
+	now := time.Date(real.Year(), real.Month(), real.Day(), cleanupHour+1, 0, 0, 0, real.Location())
+	for !now.After(real) {
+		now = now.Add(24 * time.Hour)
 	}
 	s.SetClock(func() time.Time { return now })
 	set := func(junk, trash int) {

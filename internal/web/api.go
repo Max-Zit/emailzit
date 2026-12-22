@@ -160,7 +160,10 @@ func (s *Server) apiHandler() http.Handler {
 	// a console does not need a second permission to learn what happened
 	// to the call it made.
 	anyToken("GET /api/v1/approvals/{id}", s.apiApprovalState)
-	read("GET /api/v1/audit", store.ScopeAuditRead, s.apiAuditList)
+	// The audit is NOT part of the plain read scope: it shows who did
+	// what, with the names of administrators and customers, so it has a
+	// permission of its own that an administrator ticks on purpose.
+	need("GET /api/v1/audit", store.ScopeAuditRead, s.apiAuditList)
 	// CONNECT v1: a central console is connected with one click. The first
 	// two calls carry no token at all (the code of the connection is the
 	// proof), the third the console's own read token.

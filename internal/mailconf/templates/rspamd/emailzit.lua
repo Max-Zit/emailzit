@@ -14,13 +14,21 @@
 --
 -- The question is asked live at the EmailZit server, so a mailbox or a
 -- send-as alias made a minute ago already works. ANY other outcome allows
--- the message: an unknown login (mail from websites names the hosting
--- account with XCLIENT, the HostZit relay signs in with a login of its
--- own), no answer, a broken answer, a message without a usable From - a
--- mail server that cannot ask must not stop mail.
+-- the message: a login that is not a mailbox of this server (mail from
+-- websites names the hosting account with XCLIENT, the HostZit relay
+-- signs in with a login of its own), no answer, a broken answer, a
+-- message without a usable From - a mail server that cannot ask must not
+-- stop mail.
+--
+-- The request is made with a CALLBACK and not in the synchronous form: in
+-- a prefilter the synchronous call never comes back. That was tried in the
+-- lab on 2026-12-22 - the callback stopped at exactly that line and the
+-- forged message went through unchecked - which is why this is written the
+-- long way round.
 
 local rspamd_http = require "rspamd_http"
 local rspamd_logger = require "rspamd_logger"
+local ucl = require "ucl"
 
 local sender_url = "http://{{.SenderCheck}}{{.SenderPath}}"
 local sender_token = "Bearer {{.AuthPolicyToken}}"
@@ -30,39 +38,44 @@ rspamd_config:register_symbol({
   type = "prefilter",
   priority = 10,
   callback = function(task)
-    if not task:get_user() then
+    local user = task:get_user()
+    if not user then
       return
     end
     local from = task:get_from("mime")
     if not from or not from[1] or not from[1]["addr"] or from[1]["addr"] == "" then
       return
     end
-    local body = string.format('{"login":%s,"from":%s}',
-      string.format("%q", task:get_user()), string.format("%q", from[1]["addr"]))
-    local err, response = rspamd_http.request({
+    local addr = from[1]["addr"]
+    local function answered(err, code, body)
+      if err or code ~= 200 or not body then
+        rspamd_logger.infox(task, "sender check not answered: %s", err or code)
+        return
+      end
+      local parser = ucl.parser()
+      local ok, perr = parser:parse_string(body)
+      if not ok then
+        rspamd_logger.infox(task, "sender check answer not read: %s", perr)
+        return
+      end
+      local answer = parser:get_object()
+      if answer and answer.known and not answer.allowed then
+        -- The refusal itself is the result; a prefilter has no score to
+        -- insert, and insert_result would only log "unknown symbol".
+        rspamd_logger.infox(task, "From %s is not an address %s may use: refused", addr, user)
+        task:set_pre_result("reject",
+          "You may only send with your own address in the From header. Ask your provider for a send-as alias.",
+          "emailzit")
+      end
+    end
+    rspamd_http.request({
       task = task,
       url = sender_url,
       headers = { Authorization = sender_token, ["Content-Type"] = "application/json" },
-      body = body,
+      body = string.format('{"login":%s,"from":%s}', string.format("%q", user), string.format("%q", addr)),
       timeout = 5,
       method = "POST",
+      callback = answered,
     })
-    if err or not response or response.code ~= 200 or not response.content then
-      rspamd_logger.infox(task, "sender check not answered: %s", err or "no answer")
-      return
-    end
-    local parser = require("ucl").parser()
-    local ok, perr = parser:parse_string(response.content)
-    if not ok then
-      rspamd_logger.infox(task, "sender check answer not read: %s", perr)
-      return
-    end
-    local answer = parser:get_object()
-    if answer and answer.known and not answer.allowed then
-      task:insert_result("EMAILZIT_FROM_NOT_OWN", 1.0, from[1]["addr"])
-      task:set_pre_result("reject",
-        "You may only send with your own address in the From header. Ask your provider for a send-as alias.",
-        "emailzit")
-    end
   end,
 })

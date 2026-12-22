@@ -459,6 +459,7 @@ func TestRenderSenderRule(t *testing.T) {
 		"http://" + SenderCheck + "/sender",
 		"Bearer abcdef0123456789abcdef0123456789",
 		`task:set_pre_result("reject"`,
+		"callback = answered",                 // the async form: the synchronous one never comes back in a prefilter
 		"answer.known and not answer.allowed", // nothing else refuses
 	} {
 		if !strings.Contains(lua, want) {

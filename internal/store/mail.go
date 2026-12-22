@@ -1124,6 +1124,11 @@ func (s *Store) SetMailboxPassword(ctx context.Context, sc Scope, id, password s
 	if err == nil {
 		_, err = s.db.Exec(ctx, `DELETE FROM app_passwords WHERE mailbox_id=$1 AND kind='webmail'`, id)
 	}
+	if err == nil {
+		// A set-password link still in somebody's mailbox must not take the
+		// mailbox over after staff have set a password.
+		err = s.DropPasswordLinks(ctx, id)
+	}
 	return err
 }
 
@@ -1489,4 +1494,48 @@ func (s *Store) GrantMailRoles(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// SignOutMailbox ends every panel and webmail session of a mailbox and
+// reports how many there were. The app passwords of mail programs are NOT
+// touched: ending those would silently stop the mail on somebody's phone,
+// which is a different decision from signing a session out.
+func (s *Store) SignOutMailbox(ctx context.Context, sc Scope, id string) (int, error) {
+	if _, err := s.MailboxByID(ctx, sc, id); err != nil {
+		return 0, err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1`, id)
+	if err != nil {
+		return 0, err
+	}
+	// The webmail token of a session is an app password of its own: a
+	// token taken out of a session would otherwise keep working on IMAP
+	// and SMTP after the session was ended.
+	if _, err := tx.Exec(ctx, `DELETE FROM app_passwords WHERE mailbox_id=$1 AND kind='webmail'`, id); err != nil {
+		return 0, err
+	}
+	n := int(tag.RowsAffected())
+	return n, tx.Commit(ctx)
+}
+
+// AliasByAddress loads an alias by its address. Forwarding of a mailbox is
+// an alias on the mailbox's own address, so this is how that forwarding is
+// found.
+func (s *Store) AliasByAddress(ctx context.Context, sc Scope, addr string) (*Alias, error) {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	if addr == "" {
+		return nil, ErrNotFound
+	}
+	a, err := scanAlias(s.db.QueryRow(ctx, `SELECT `+aliasCols+` FROM aliases a WHERE a.address=$1 AND ($2 = '' OR a.customer_id::text = $2)`, addr, sc.CustomerID))
+	if err != nil {
+		// scanAlias hands back a struct even when the row is not there:
+		// nobody must mistake that for an alias that exists.
+		return nil, notFound(err)
+	}
+	return a, nil
 }

@@ -24,23 +24,50 @@ type Approval struct {
 	Status      string
 	DecidedBy   string
 	DecidedAt   *time.Time
+	// APITokenID is set when the request came through the REST API instead
+	// of the panel (four eyes for a central console). RequestedBy is then 0
+	// and Requester holds the token's name.
+	APITokenID string
+	// Target is what the request acts on, in words, for the list and the
+	// audit (the form itself is sealed).
+	Target string
 }
 
-// CreateApproval stores a request.
+// CreateApproval stores a request. It comes either from a panel user
+// (RequestedBy) or from an API token (APITokenID).
 func (s *Store) CreateApproval(ctx context.Context, a *Approval) error {
 	pv, _ := json.Marshal(a.PathValues)
-	return s.db.QueryRow(ctx, `INSERT INTO approvals(action, path, path_values, form, summary, requested_by)
-		VALUES($1,$2,$3,$4,$5,$6) RETURNING id, requested_at`, a.Action, a.Path, pv, a.Form, a.Summary, a.RequestedBy).Scan(&a.ID, &a.RequestedAt)
+	var by, tok any
+	if a.RequestedBy != 0 {
+		by = a.RequestedBy
+	}
+	if a.APITokenID != "" {
+		tok = a.APITokenID
+	}
+	return s.db.QueryRow(ctx, `INSERT INTO approvals(action, path, path_values, form, summary, requested_by, api_token_id, target)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, requested_at`,
+		a.Action, a.Path, pv, a.Form, a.Summary, by, tok, a.Target).Scan(&a.ID, &a.RequestedAt)
 }
 
-const approvalCols = `a.id, a.action, a.path, a.path_values, a.form, a.summary, a.requested_by, COALESCE(r.username, ''), a.requested_at,
+// ApprovalByID reads one request (the API asks for the state of its own).
+func (s *Store) ApprovalByID(ctx context.Context, id int64) (*Approval, error) {
+	a, err := scanApproval(s.db.QueryRow(ctx, `SELECT `+approvalCols+` FROM approvals a
+		LEFT JOIN users r ON r.id = a.requested_by LEFT JOIN users d ON d.id = a.decided_by
+		LEFT JOIN api_tokens t ON t.id = a.api_token_id WHERE a.id=$1`, id))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	return a, nil
+}
+
+const approvalCols = `a.id, a.action, a.path, a.path_values, a.form, a.summary, COALESCE(a.requested_by, 0), COALESCE(r.username, t.name, ''), a.requested_at,
 	CASE WHEN a.status = 'pending' AND a.requested_at < now() - interval '24 hours' THEN 'expired' ELSE a.status END,
-	COALESCE(d.username, ''), a.decided_at`
+	COALESCE(d.username, ''), a.decided_at, COALESCE(a.api_token_id::text, ''), a.target`
 
 func scanApproval(row interface{ Scan(...any) error }) (*Approval, error) {
 	a := &Approval{}
 	var pv []byte
-	if err := row.Scan(&a.ID, &a.Action, &a.Path, &pv, &a.Form, &a.Summary, &a.RequestedBy, &a.Requester, &a.RequestedAt, &a.Status, &a.DecidedBy, &a.DecidedAt); err != nil {
+	if err := row.Scan(&a.ID, &a.Action, &a.Path, &pv, &a.Form, &a.Summary, &a.RequestedBy, &a.Requester, &a.RequestedAt, &a.Status, &a.DecidedBy, &a.DecidedAt, &a.APITokenID, &a.Target); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal(pv, &a.PathValues)
@@ -52,6 +79,7 @@ func scanApproval(row interface{ Scan(...any) error }) (*Approval, error) {
 func (s *Store) Approvals(ctx context.Context) ([]*Approval, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+approvalCols+` FROM approvals a
 		LEFT JOIN users r ON r.id = a.requested_by LEFT JOIN users d ON d.id = a.decided_by
+		LEFT JOIN api_tokens t ON t.id = a.api_token_id
 		WHERE a.status = 'pending' OR a.requested_at > now() - interval '7 days'
 		ORDER BY a.id DESC LIMIT 200`)
 	if err != nil {
@@ -89,12 +117,14 @@ func (s *Store) DecideApproval(ctx context.Context, id, by int64, approve bool) 
 		status = "approved"
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE approvals SET status=$3, decided_by=$2, decided_at=now()
-		WHERE id=$1 AND status='pending' AND requested_at > now() - interval '24 hours' AND (NOT $4 OR requested_by <> $2)`, id, by, status, approve)
+		WHERE id=$1 AND status='pending' AND requested_at > now() - interval '24 hours'
+		  AND (NOT $4 OR requested_by IS NULL OR requested_by <> $2)`, id, by, status, approve)
 	if err != nil {
 		return nil, err
 	}
 	a, err := scanApproval(s.db.QueryRow(ctx, `SELECT `+approvalCols+` FROM approvals a
-		LEFT JOIN users r ON r.id = a.requested_by LEFT JOIN users d ON d.id = a.decided_by WHERE a.id=$1`, id))
+		LEFT JOIN users r ON r.id = a.requested_by LEFT JOIN users d ON d.id = a.decided_by
+		LEFT JOIN api_tokens t ON t.id = a.api_token_id WHERE a.id=$1`, id))
 	if err != nil {
 		return nil, notFound(err)
 	}

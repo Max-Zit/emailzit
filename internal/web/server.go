@@ -33,6 +33,9 @@ type Server struct {
 	guard *loginGuard
 	// approvalHandlers are the handlers a four-eyes approval can run, by action.
 	approvalHandlers map[string]http.HandlerFunc
+	// apiApprovalRunners are the API writes a four-eyes approval can run,
+	// by action. They take the stored body, not a faked HTTP request.
+	apiApprovalRunners map[string]apiApprovalRunner
 	// jobs are running and recent exports.
 	jobs jobList
 	// pairLimit counts the attempts at the pairing endpoint.
@@ -478,6 +481,11 @@ func (s *Server) Handler() http.Handler {
 
 	// mail users (mailbox owners) have their own sign-in and cookie
 	s.mailUserRoutes(mux)
+	// the one-time page on which the owner of a new mailbox sets its
+	// first password: no sign-in, the link itself is the proof
+	s.setPasswordRoutes(mux)
+	// what an approved API write runs (four eyes for a central console)
+	s.registerAPIApprovals()
 
 	top := http.NewServeMux()
 	// mail programs ask for their settings without a session or CSRF token
@@ -622,11 +630,28 @@ func (s *Server) audit(r *http.Request, action, target, format string, args ...a
 }
 
 func (s *Server) auditAs(r *http.Request, user, action, target, format string, args ...any) {
+	// A customer acting on its own things is known from the request's
+	// scope; staff and API calls that know the customer use auditFor.
+	// userFrom is nil on an API call, so the scope is not read there.
+	customer := ""
+	switch u, m := userFrom(r), mailboxFrom(r); {
+	case u != nil && !u.IsStaff():
+		customer = u.CustomerID
+	case m != nil:
+		customer = m.CustomerID
+	}
+	s.auditFor(r, customer, user, action, target, format, args...)
+}
+
+// auditFor writes an entry that belongs to one customer, so a central
+// console can ask for that customer's entries (GET /api/v1/audit) instead
+// of searching the text.
+func (s *Server) auditFor(r *http.Request, customerID, user, action, target, format string, args ...any) {
 	detail := format
 	if len(args) > 0 {
 		detail = fmt.Sprintf(format, args...)
 	}
-	if err := s.store.Audit(r.Context(), user, clientIP(r), action, target, detail); err != nil {
+	if err := s.store.AuditFor(r.Context(), customerID, user, clientIP(r), action, target, detail); err != nil {
 		s.log.Error("audit log write failed", "action", action, "err", err)
 	}
 }

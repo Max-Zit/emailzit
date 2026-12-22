@@ -135,6 +135,19 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/approvals", "Rejected.")
 		return
 	}
+	// A request that came through the REST API is not an HTTP form: it is
+	// run by its own runner with the stored body.
+	if a.APITokenID != "" {
+		if err := s.runAPIApproval(r.Context(), a); err != nil {
+			s.audit(r, "approval.failed", target, "%s %s could not be run: %s", a.Action, a.Target, err.Error())
+			s.redirectErr(w, r, "/approvals", "The approved change could not be run.")
+			return
+		}
+		s.audit(r, "approval.approve", target, "%s %s requested by the API token %s, approved by %s",
+			a.Action, a.Target, a.Requester, u.Username)
+		s.redirect(w, r, "/approvals", "Approved and done.")
+		return
+	}
 	h := s.approvalHandlers[a.Action]
 	raw, err := s.store.OpenSecret("approval", a.Form)
 	var form url.Values

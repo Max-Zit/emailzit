@@ -1,0 +1,817 @@
+package web
+
+// Managing mailboxes over the API, for a central console (FullZit).
+//
+// Three rules hold for everything in this file:
+//
+//   - Nothing here is on after an update. A write needs a token with one
+//     of the new permissions, and an administrator has to tick it by hand.
+//   - Nothing here deletes anything. A mailbox that is switched off keeps
+//     receiving mail; only the sign-in stops. Deleting a mailbox or a
+//     domain stays in the panel.
+//   - No password ever travels through the API. A new mailbox gets a
+//     random password nobody is told, and its owner sets the first one
+//     through a link sent by mail. A token cannot set a password, so a
+//     stolen token cannot take a mailbox over - only stop it.
+//
+// A token may be told that its writes wait for a second administrator in
+// EmailZit (four eyes for the API). Switching a compromised mailbox off
+// and signing it out may be exempt from that wait, because an account that
+// is sending spam has to stop now; switching a mailbox back ON never is.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/mail"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/max-zit/emailzit/internal/sieve"
+	"github.com/max-zit/emailzit/internal/store"
+)
+
+// API actions that may be stored for an approval. The name is what the
+// approval list shows and what the runner is looked up by.
+const (
+	apiActionMailboxDisable  = "api.mailbox.disable"
+	apiActionMailboxEnable   = "api.mailbox.enable"
+	apiActionMailboxSignOut  = "api.mailbox.sign-out"
+	apiActionMailboxCreate   = "api.mailbox.create"
+	apiActionMailboxForward  = "api.mailbox.forward"
+	apiActionMailboxReply    = "api.mailbox.auto-reply"
+	apiActionMailboxDelegate = "api.mailbox.delegate"
+)
+
+// disableNoticeThreshold: when more than this many mailboxes are switched
+// off through the API within an hour, the administrators get a notice
+// naming the token. A stolen offboard token is a way to take a company's
+// mail down - nothing is lost, but nobody signs in - and a hard limit
+// would be wrong, because switching many mailboxes off at once is exactly
+// what a real incident needs. So it warns and never stands in the way.
+const disableNoticeThreshold = 10
+
+// apiNeedKey refuses a write without an Idempotency-Key and otherwise
+// replays the stored answer of a repeated call. A retried create must
+// never make a second mailbox, and guessing which call is a retry is
+// worse than asking for the header.
+func (s *Server) apiNeedKey(w http.ResponseWriter, r *http.Request) (key string, done bool) {
+	key = strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if key == "" {
+		apiError(w, http.StatusBadRequest, "invalid",
+			"this call needs an Idempotency-Key header, so a repeated call cannot do the same thing twice", "Idempotency-Key")
+		return "", true
+	}
+	if len(key) > 200 {
+		apiError(w, http.StatusBadRequest, "invalid", "the Idempotency-Key is too long", "Idempotency-Key")
+		return "", true
+	}
+	if st, body, ok := s.store.IdempotentAnswer(r.Context(), apiToken(r).ID, key); ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Idempotent-Replayed", "true")
+		w.WriteHeader(st)
+		_, _ = w.Write([]byte(body)) // #nosec G705 -- our own stored JSON answer, sent as application/json with nosniff
+		return key, true
+	}
+	return key, false
+}
+
+// apiWriteAnswer writes the answer of a write and remembers it for the
+// Idempotency-Key, so the same call answers the same thing again.
+func (s *Server) apiWriteAnswer(w http.ResponseWriter, r *http.Request, key string, status int, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	if key != "" {
+		s.store.SaveIdempotentAnswer(r.Context(), apiToken(r).ID, key, status, buf.String())
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// apiMailboxOf loads the mailbox of the path and writes the answer when it
+// does not exist. Staff scope: a central console sees every customer, the
+// same way it reads them.
+func (s *Server) apiMailboxOf(w http.ResponseWriter, r *http.Request) *store.Mailbox {
+	id := r.PathValue("id")
+	if !store.ValidID(id) {
+		apiError(w, http.StatusNotFound, "not_found", "no such mailbox", "")
+		return nil
+	}
+	m, err := s.store.MailboxByID(r.Context(), store.Staff, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		apiError(w, http.StatusNotFound, "not_found", "no such mailbox", "")
+		return nil
+	case err != nil:
+		s.apiInternal(w, r, err)
+		return nil
+	}
+	return m
+}
+
+// ---- four eyes for the API
+
+// apiWaits reports whether this call has to wait for a second
+// administrator. containment marks the two calls that stop a compromised
+// mailbox; they may be exempt when the administrator ticked that at the
+// token.
+func apiWaits(t *store.APIToken, containment bool) bool {
+	if !t.Approvals {
+		return false
+	}
+	return !(containment && t.ApprovalsExceptContainment)
+}
+
+// apiApprovalRunner is what runs when an administrator approves an API
+// write. It gets the stored body, not an HTTP request: faking a request
+// for the API from the panel would be the kind of plumbing nobody can
+// follow later.
+type apiApprovalRunner func(ctx context.Context, a *store.Approval, body []byte) error
+
+// apiApprovalRunners is filled by registerAPIApproval at start.
+func (s *Server) registerAPIApproval(action string, run apiApprovalRunner) {
+	if s.apiApprovalRunners == nil {
+		s.apiApprovalRunners = map[string]apiApprovalRunner{}
+	}
+	s.apiApprovalRunners[action] = run
+}
+
+// apiStoreApproval puts the call aside for a second administrator and
+// answers 202 with the approval's id, so the console can ask what became
+// of it (GET /api/v1/approvals/{id}) instead of saying "waiting" for ever.
+func (s *Server) apiStoreApproval(w http.ResponseWriter, r *http.Request, key, action, target, summary string, body any) {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		s.apiInternal(w, r, err)
+		return
+	}
+	t := apiToken(r)
+	a := &store.Approval{Action: action, Path: r.URL.Path, Target: target, Summary: trimLen(summary, 200),
+		Form: s.store.SealSecret("approval", string(raw)), APITokenID: t.ID}
+	if err := s.store.CreateApproval(r.Context(), a); err != nil {
+		s.apiInternal(w, r, err)
+		return
+	}
+	s.apiAudit(r, "approval.request", fmt.Sprintf("approval:%d", a.ID), "%s %s (waiting for an administrator)", action, target)
+	s.apiWriteAnswer(w, r, key, http.StatusAccepted, map[string]any{
+		"approval_id": a.ID,
+		"status":      "waiting",
+		"expires_at":  a.RequestedAt.Add(store.ApprovalTimeout).UTC(),
+		"message":     "an administrator of this EmailZit has to approve the change",
+	})
+}
+
+// runAPIApproval runs an approved API request. The approving
+// administrator is the one in the audit line: it is their decision.
+func (s *Server) runAPIApproval(ctx context.Context, a *store.Approval) error {
+	run := s.apiApprovalRunners[a.Action]
+	if run == nil {
+		return fmt.Errorf("unknown API action %q", a.Action)
+	}
+	raw, err := s.store.OpenSecret("approval", a.Form)
+	if err != nil {
+		return err
+	}
+	return run(ctx, a, []byte(raw))
+}
+
+// apiApprovals answers what became of a stored request. A token sees only
+// its own requests: the state of somebody else's change is none of its
+// business.
+func (s *Server) apiApprovalState(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		apiError(w, http.StatusNotFound, "not_found", "no such approval", "")
+		return
+	}
+	a, err := s.store.ApprovalByID(r.Context(), id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		apiError(w, http.StatusNotFound, "not_found", "no such approval", "")
+		return
+	case err != nil:
+		s.apiInternal(w, r, err)
+		return
+	}
+	if a.APITokenID != apiToken(r).ID {
+		apiError(w, http.StatusNotFound, "not_found", "no such approval", "")
+		return
+	}
+	out := map[string]any{"approval_id": a.ID, "status": a.Status, "action": a.Action, "target": a.Target,
+		"requested_at": a.RequestedAt.UTC(), "decided_at": nil, "decided_by": nil}
+	if a.DecidedAt != nil {
+		out["decided_at"] = a.DecidedAt.UTC()
+	}
+	if a.DecidedBy != "" {
+		out["decided_by"] = a.DecidedBy
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// ---- containment: switch a mailbox off, sign it out, switch it on
+
+// apiMailboxDisable switches the sign-in of a mailbox off. The mail keeps
+// arriving (the view mda_users still lists it) and nothing is deleted:
+// this is isolating a compromised account, not ending it.
+func (s *Server) apiMailboxDisable(w http.ResponseWriter, r *http.Request) {
+	s.apiSetMailboxDisabled(w, r, true)
+}
+
+// apiMailboxEnable switches the sign-in back on. It works only on a token
+// whose writes wait for an administrator: switching a mailbox on again is
+// always a person's decision. On a token without that setting it answers
+// 409 and points at the panel - also on a server with a single
+// administrator, where four eyes cannot be turned on at all.
+func (s *Server) apiMailboxEnable(w http.ResponseWriter, r *http.Request) {
+	if !apiToken(r).Approvals {
+		apiError(w, http.StatusConflict, "approval_required",
+			"switching a mailbox on again is a person's decision: do it in the panel, or give this token the setting \"API changes need approval in EmailZit\"", "")
+		return
+	}
+	s.apiSetMailboxDisabled(w, r, false)
+}
+
+func (s *Server) apiSetMailboxDisabled(w http.ResponseWriter, r *http.Request, disabled bool) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	action, word := apiActionMailboxEnable, "switched on"
+	if disabled {
+		action, word = apiActionMailboxDisable, "switched off"
+	}
+	// Only switching OFF may be exempt from the approval.
+	if apiWaits(apiToken(r), disabled) {
+		s.apiStoreApproval(w, r, key, action, "mailbox:"+m.Address,
+			fmt.Sprintf("the sign-in of %s is %s", m.Address, word), map[string]any{"mailbox_id": m.ID})
+		return
+	}
+	if err := s.setMailboxDisabled(r.Context(), m, disabled); err != nil {
+		storeAPIError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox."+strings.TrimPrefix(action, "api.mailbox."),
+		"mailbox:"+m.Address, "the sign-in of %s was %s over the API", m.Address, word)
+	if disabled {
+		s.noticeManyDisabled(r, m)
+	}
+	m, _ = s.store.MailboxByID(r.Context(), store.Staff, m.ID)
+	s.apiWriteAnswer(w, r, key, http.StatusOK, s.apiMailboxState(r.Context(), m))
+}
+
+// setMailboxDisabled is the change itself, shared by the call and the
+// approved request. UpdateMailbox ends the open sessions when it disables
+// a mailbox, so nothing else is needed for that.
+func (s *Server) setMailboxDisabled(ctx context.Context, m *store.Mailbox, disabled bool) error {
+	if m.Disabled == disabled {
+		return nil // nothing to do; the answer says the state either way
+	}
+	return s.store.UpdateMailbox(ctx, store.Staff, m.ID, store.MailboxUpdate{
+		DisplayName: m.DisplayName, QuotaMB: m.QuotaMB, Disabled: disabled,
+		SendBlocked: m.SendBlocked, SendPerHour: m.SendPerHour, SendPerDay: m.SendPerDay, PackageID: m.PackageID,
+	})
+}
+
+// apiMailboxSignOut ends every session and webmail token of a mailbox.
+// The app passwords of mail programs are left alone: ending those would
+// silently stop the mail on somebody's phone, which is a different
+// decision from signing a session out.
+func (s *Server) apiMailboxSignOut(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	if apiWaits(apiToken(r), true) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxSignOut, "mailbox:"+m.Address,
+			"every session of "+m.Address+" is ended", map[string]any{"mailbox_id": m.ID})
+		return
+	}
+	n, err := s.store.SignOutMailbox(r.Context(), store.Staff, m.ID)
+	if err != nil {
+		storeAPIError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.sign-out", "mailbox:"+m.Address,
+		"%d session(s) of %s were ended over the API; app passwords of mail programs were kept", n, m.Address)
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address, "sessions_ended": n})
+}
+
+// noticeManyDisabled warns the administrators when a token switches off
+// many mailboxes in a short time.
+func (s *Server) noticeManyDisabled(r *http.Request, m *store.Mailbox) {
+	t := apiToken(r)
+	n, err := s.store.CountAudit(r.Context(), "mailbox.disable", "api:"+t.Name, s.now().Add(-time.Hour))
+	if err != nil || n <= disableNoticeThreshold {
+		return
+	}
+	s.notifyAdmins(r.Context(), "api-mass-disable", "Many mailboxes switched off over the API",
+		fmt.Sprintf("The API token %q switched off %d mailboxes within an hour (the last one was %s). "+
+			"If that was not meant to happen, revoke the token under Settings → API tokens.", t.Name, n, m.Address))
+}
+
+// ---- a new mailbox with a link by which its owner sets the password
+
+func (s *Server) apiMailboxCreate(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	d := s.apiLoadDomain(w, r)
+	if d == nil {
+		return
+	}
+	var in struct {
+		LocalPart   string `json:"local_part"`
+		DisplayName string `json:"display_name"`
+		QuotaMB     int    `json:"quota_mb"`
+		Package     string `json:"package"`
+		// SendLinkTo is where the one-time link for the first password
+		// goes. There is no fall-back to the customer's contact address:
+		// mail with a link that takes a mailbox over must go exactly
+		// where the technician said.
+		SendLinkTo string `json:"send_link_to"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	to := strings.TrimSpace(in.SendLinkTo)
+	if to == "" {
+		apiError(w, http.StatusBadRequest, "invalid",
+			"send_link_to is required: the first password is set through a one-time link sent to that address", "send_link_to")
+		return
+	}
+	if _, err := mail.ParseAddress(to); err != nil || len(to) > 320 {
+		apiError(w, http.StatusBadRequest, "invalid", "send_link_to is not a valid address", "send_link_to")
+		return
+	}
+	if apiWaits(apiToken(r), false) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxCreate, "domain:"+d.Name,
+			fmt.Sprintf("the mailbox %s@%s is created and a set-password link is sent to %s", in.LocalPart, d.Name, to),
+			map[string]any{"domain_id": d.ID, "local_part": in.LocalPart, "display_name": in.DisplayName,
+				"quota_mb": in.QuotaMB, "package": in.Package, "send_link_to": to})
+		return
+	}
+	m, link, err := s.createMailboxWithLink(r.Context(), d, in.LocalPart, in.DisplayName, in.QuotaMB, in.Package, to, "api:"+apiToken(r).Name)
+	if err != nil {
+		s.apiMailboxLinkError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.create", "mailbox:"+m.Address,
+		"created over the API; a set-password link was sent to %s and runs out %s", to, link.ExpiresAt.UTC().Format(time.RFC3339))
+	out := s.apiMailboxState(r.Context(), m)
+	out["sent_to"] = to
+	out["expires_at"] = link.ExpiresAt.UTC()
+	s.apiWriteAnswer(w, r, key, http.StatusCreated, out)
+}
+
+func (s *Server) apiMailboxLinkError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, store.ErrTooSoon):
+		apiError(w, http.StatusTooManyRequests, "rate_limited",
+			"a set-password link for this mailbox was sent less than an hour ago", "")
+	case errors.Is(err, errMailNotSent):
+		apiError(w, http.StatusBadGateway, "mail_failed", err.Error(), "send_link_to")
+	default:
+		storeAPIError(w, err)
+	}
+}
+
+// errMailNotSent: the mailbox exists but the link could not be sent.
+var errMailNotSent = errors.New("the mailbox was created, but the set-password link could not be sent; send a new link from the panel")
+
+// createMailboxWithLink makes the mailbox with a random password nobody is
+// told and sends the one-time link that sets the first password.
+func (s *Server) createMailboxWithLink(ctx context.Context, d *store.Domain, local, name string, quotaMB int, pkg, to, by string) (*store.Mailbox, *store.PasswordLink, error) {
+	n := store.NewMailbox{DomainID: d.ID, LocalPart: local, DisplayName: name, QuotaMB: quotaMB,
+		Password: store.NewAppPassword() + "-" + store.NewAppPassword()}
+	if pkg != "" {
+		p, err := s.store.PackageBySlug(ctx, pkg)
+		if err != nil {
+			return nil, nil, errors.New("unknown plan")
+		}
+		n.PackageID = p.ID
+	}
+	m, err := s.store.CreateMailbox(ctx, store.Staff, n)
+	if err != nil {
+		return nil, nil, err
+	}
+	// The spam scripts of the new mailbox, as the panel writes them.
+	s.syncSpam(ctx, m.CustomerID, m.Address)
+	secret, link, err := s.store.CreatePasswordLink(ctx, m.ID, to, by)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.sendPasswordLink(ctx, m, to, secret, link.ExpiresAt); err != nil {
+		s.log.Error("sending the set-password link", "mailbox", m.Address, "to", to, "err", err)
+		// The link is useless if nobody got it: it goes, so the address is
+		// not left with a link somewhere in a failed queue.
+		_ = s.store.DropPasswordLinks(ctx, m.ID)
+		return nil, nil, errMailNotSent
+	}
+	return m, link, nil
+}
+
+// ---- forwarding, auto-reply, delegation
+
+// apiMailboxForward sets what a mailbox forwards. Forwarding IS an alias
+// on the mailbox's own address, so keep_copy means the mailbox itself is
+// one of the destinations - the same shape the panel writes.
+func (s *Server) apiMailboxForward(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	var in struct {
+		To       []string `json:"to"`
+		KeepCopy bool     `json:"keep_copy"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if apiWaits(apiToken(r), false) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxForward, "mailbox:"+m.Address,
+			fmt.Sprintf("%s forwards to %s (keep a copy: %v)", m.Address, strings.Join(in.To, ", "), in.KeepCopy),
+			map[string]any{"mailbox_id": m.ID, "to": in.To, "keep_copy": in.KeepCopy})
+		return
+	}
+	dest, err := s.setMailboxForward(r.Context(), m, in.To, in.KeepCopy)
+	if err != nil {
+		storeAPIError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.forward", "mailbox:"+m.Address,
+		"forwarding of %s over the API: %s", m.Address, strings.Join(dest, ", "))
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address, "forward_to": dest})
+}
+
+// setMailboxForward writes the forwarding alias (or removes it when the
+// list is empty).
+func (s *Server) setMailboxForward(ctx context.Context, m *store.Mailbox, to []string, keepCopy bool) ([]string, error) {
+	var dest []string
+	for _, a := range to {
+		if a = strings.TrimSpace(a); a != "" {
+			dest = append(dest, a)
+		}
+	}
+	existing, err := s.store.AliasByAddress(ctx, store.Staff, m.Address)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	if len(dest) == 0 {
+		// No forwarding: the alias on the mailbox's own address goes, and
+		// the mailbox is delivered to as usual again.
+		if existing != nil {
+			if err := s.store.DeleteAlias(ctx, store.Staff, existing.ID); err != nil {
+				return nil, err
+			}
+		}
+		return []string{}, nil
+	}
+	if keepCopy {
+		dest = append(dest, m.Address)
+	}
+	if existing != nil {
+		if err := s.store.UpdateAlias(ctx, store.Staff, existing.ID, dest, existing.SendAs); err != nil {
+			return nil, err
+		}
+		return dest, nil
+	}
+	if _, err := s.store.CreateAlias(ctx, store.Staff, m.DomainID, m.LocalPart, dest, false); err != nil {
+		return nil, err
+	}
+	return dest, nil
+}
+
+// apiMailboxAutoReply sets the mailbox's automatic reply (holiday notice).
+func (s *Server) apiMailboxAutoReply(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	var in struct {
+		On      *bool  `json:"on"`
+		Subject string `json:"subject"`
+		Body    string `json:"body"`
+		From    string `json:"from"`
+		Until   string `json:"until"`
+		Days    int    `json:"days"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	on := true
+	if in.On != nil {
+		on = *in.On
+	}
+	if apiWaits(apiToken(r), false) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxReply, "mailbox:"+m.Address,
+			fmt.Sprintf("the auto-reply of %s is switched %s", m.Address, onOff(on)),
+			map[string]any{"mailbox_id": m.ID, "on": on, "subject": in.Subject, "body": in.Body,
+				"from": in.From, "until": in.Until, "days": in.Days})
+		return
+	}
+	ar := sieve.AutoReply{On: on, Subject: in.Subject, Body: in.Body, From: in.From, Until: in.Until, Days: in.Days}
+	if err := s.setMailboxAutoReply(r.Context(), m, ar); err != nil {
+		storeAPIError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.auto-reply", "mailbox:"+m.Address,
+		"the auto-reply of %s was switched %s over the API", m.Address, onOff(on))
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address, "auto_reply": on})
+}
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// setMailboxAutoReply stores the auto-reply and installs the Sieve script
+// on the mail server. The script is installed with a short-lived webmail
+// token of the mailbox, which Dovecot accepts from this server only; the
+// token is removed again at once, so nothing is left that could sign in.
+func (s *Server) setMailboxAutoReply(ctx context.Context, m *store.Mailbox, ar sieve.AutoReply) error {
+	var st sieve.Settings
+	if raw, err := s.store.MailboxSieve(ctx, m.ID); err == nil && len(raw) > 0 {
+		// the filters the user made stay as they are
+		_ = json.Unmarshal(raw, &st)
+	}
+	st.AutoReply = ar
+	if err := st.Validate(); err != nil {
+		return err
+	}
+	tok, err := s.store.CreateWebmailToken(ctx, m.ID, 2*time.Minute)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = s.store.DeleteWebmailToken(ctx, tok) }()
+	if err := sieve.Install(WebmailSieve, m.Address, tok, st.Script(m.Address)); err != nil {
+		return fmt.Errorf("the auto-reply could not be saved on the mail server: %w", err)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return s.store.SetMailboxSieve(ctx, m.ID, raw)
+}
+
+// apiMailboxDelegate gives another mailbox of the SAME customer access to
+// a folder of this one (the shared folders of 0.12). Read rights by
+// default: a delegate reads the mail, it does not become the mailbox.
+func (s *Server) apiMailboxDelegate(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	var in struct {
+		ToMailbox string `json:"to_mailbox"`
+		Folder    string `json:"folder"`
+		Rights    string `json:"rights"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	folder := strings.TrimSpace(in.Folder)
+	if folder == "" {
+		folder = "INBOX"
+	}
+	rights := strings.TrimSpace(in.Rights)
+	if rights == "" {
+		rights = store.ShareRead
+	}
+	if apiWaits(apiToken(r), false) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxDelegate, "mailbox:"+m.Address,
+			fmt.Sprintf("%s may read %s of %s", in.ToMailbox, folder, m.Address),
+			map[string]any{"mailbox_id": m.ID, "to_mailbox": in.ToMailbox, "folder": folder, "rights": rights})
+		return
+	}
+	with, err := s.delegateMailbox(r.Context(), m, in.ToMailbox, folder, rights)
+	if err != nil {
+		storeAPIError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.delegate", "mailbox:"+m.Address,
+		"%s may %s the folder %s of %s (over the API)", with.Address, rights, folder, m.Address)
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address,
+		"to_mailbox": with.Address, "folder": folder, "rights": rights})
+}
+
+// delegateMailbox shares a folder with another mailbox of the same
+// customer. AddShare checks that itself; the address is looked up first so
+// a console may name a mailbox by address as well as by id.
+func (s *Server) delegateMailbox(ctx context.Context, m *store.Mailbox, to, folder, rights string) (*store.Mailbox, error) {
+	to = strings.TrimSpace(to)
+	if to == "" {
+		return nil, errors.New("to_mailbox is required")
+	}
+	var with *store.Mailbox
+	var err error
+	if store.ValidID(to) {
+		with, err = s.store.MailboxByID(ctx, store.Staff, to)
+	} else {
+		with, err = s.store.MailboxByAddress(ctx, strings.ToLower(to))
+	}
+	if err != nil {
+		return nil, err
+	}
+	if with.CustomerID != m.CustomerID {
+		return nil, errors.New("a delegate must be a mailbox of the same customer")
+	}
+	if _, _, err := s.store.AddShare(ctx, store.Staff, m.ID, with.ID, folder, rights); err != nil {
+		return nil, err
+	}
+	return with, nil
+}
+
+// ---- the audit log over the API
+
+// apiAuditList answers the audit entries, newest first, in cursor pages.
+// customer= narrows to one customer; the guide says that entries written
+// before 0.16 carry no customer and are matched by their text instead.
+func (s *Server) apiAuditList(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.AuditFilter{Query: q.Get("q"), Limit: apiPageLimit(r), CustomerID: strings.TrimSpace(q.Get("customer"))}
+	if f.CustomerID != "" && !store.ValidID(f.CustomerID) {
+		apiError(w, http.StatusBadRequest, "invalid", "customer is not an id of this server", "customer")
+		return
+	}
+	if cur := q.Get("cursor"); cur != "" {
+		before, err := strconv.ParseInt(cur, 10, 64)
+		if err != nil || before <= 0 {
+			apiError(w, http.StatusBadRequest, "invalid", "the cursor is not one of ours", "cursor")
+			return
+		}
+		f.Before = before
+	}
+	list, err := s.store.AuditEntries(r.Context(), f)
+	if err != nil {
+		s.apiInternal(w, r, err)
+		return
+	}
+	out := []map[string]any{}
+	for _, e := range list {
+		actor, kind := e.Username, "panel"
+		if name, ok := strings.CutPrefix(actor, "api:"); ok {
+			actor, kind = name, "api-token"
+		} else if actor == "-" {
+			kind = "server"
+		}
+		item := map[string]any{"id": e.ID, "at": e.At.UTC(), "actor": actor, "actor_kind": kind,
+			"action": e.Action, "object": e.Target, "message": e.Detail}
+		if e.CustomerID != "" {
+			item["customer_id"] = e.CustomerID
+		}
+		out = append(out, item)
+	}
+	res := map[string]any{"items": out}
+	if len(out) == f.Limit && len(out) > 0 {
+		res["next_cursor"] = strconv.FormatInt(list[len(list)-1].ID, 10)
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// ---- shared bits
+
+// apiMailboxState is the answer of every mailbox write: what the mailbox
+// looks like now. No password, app password or second factor is ever part
+// of it.
+func (s *Server) apiMailboxState(ctx context.Context, m *store.Mailbox) map[string]any {
+	status := "active"
+	if m == nil {
+		return map[string]any{}
+	}
+	if m.Disabled {
+		status = "disabled"
+	}
+	out := map[string]any{"id": m.ID, "address": m.Address, "name": m.DisplayName, "status": status,
+		"quota_bytes": int64(m.QuotaMB) << 20, "used_bytes": m.UsedBytes, "customer_id": m.CustomerID,
+		"domain_id": m.DomainID}
+	if m.PackageName != "" {
+		out["package"] = m.PackageName
+	}
+	return out
+}
+
+// registerAPIApprovals says what runs when an administrator approves an
+// API write. Every runner reads the stored body and does exactly what the
+// call would have done; nothing is retried blindly, and an object that is
+// gone by then answers with an error the approval page shows.
+func (s *Server) registerAPIApprovals() {
+	mailboxOf := func(ctx context.Context, body []byte) (*store.Mailbox, map[string]any, error) {
+		var in map[string]any
+		if err := json.Unmarshal(body, &in); err != nil {
+			return nil, nil, err
+		}
+		id, _ := in["mailbox_id"].(string)
+		m, err := s.store.MailboxByID(ctx, store.Staff, id)
+		return m, in, err
+	}
+	s.registerAPIApproval(apiActionMailboxDisable, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, _, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		return s.setMailboxDisabled(ctx, m, true)
+	})
+	s.registerAPIApproval(apiActionMailboxEnable, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, _, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		return s.setMailboxDisabled(ctx, m, false)
+	})
+	s.registerAPIApproval(apiActionMailboxSignOut, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, _, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		_, err = s.store.SignOutMailbox(ctx, store.Staff, m.ID)
+		return err
+	})
+	s.registerAPIApproval(apiActionMailboxForward, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, in, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		var to []string
+		for _, x := range anyList(in["to"]) {
+			if sx, ok := x.(string); ok {
+				to = append(to, sx)
+			}
+		}
+		keep, _ := in["keep_copy"].(bool)
+		_, err = s.setMailboxForward(ctx, m, to, keep)
+		return err
+	})
+	s.registerAPIApproval(apiActionMailboxReply, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, in, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		on, _ := in["on"].(bool)
+		days, _ := in["days"].(float64)
+		ar := sieve.AutoReply{On: on, Subject: str(in["subject"]), Body: str(in["body"]),
+			From: str(in["from"]), Until: str(in["until"]), Days: int(days)}
+		return s.setMailboxAutoReply(ctx, m, ar)
+	})
+	s.registerAPIApproval(apiActionMailboxDelegate, func(ctx context.Context, a *store.Approval, body []byte) error {
+		m, in, err := mailboxOf(ctx, body)
+		if err != nil {
+			return err
+		}
+		_, err = s.delegateMailbox(ctx, m, str(in["to_mailbox"]), str(in["folder"]), str(in["rights"]))
+		return err
+	})
+	s.registerAPIApproval(apiActionMailboxCreate, func(ctx context.Context, a *store.Approval, body []byte) error {
+		var in map[string]any
+		if err := json.Unmarshal(body, &in); err != nil {
+			return err
+		}
+		d, err := s.store.DomainByID(ctx, store.Staff, str(in["domain_id"]))
+		if err != nil {
+			return err
+		}
+		quota, _ := in["quota_mb"].(float64)
+		_, _, err = s.createMailboxWithLink(ctx, d, str(in["local_part"]), str(in["display_name"]),
+			int(quota), str(in["package"]), str(in["send_link_to"]), "approval:"+strconv.FormatInt(a.ID, 10))
+		return err
+	})
+}
+
+func str(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+func anyList(v any) []any {
+	l, _ := v.([]any)
+	return l
+}

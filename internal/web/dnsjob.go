@@ -113,6 +113,14 @@ func (s *Server) saveDNSState(ctx context.Context, d *store.Domain) {
 			}
 		}
 	}
+	// A round that cannot ask at all must not turn yesterday's "ok" into
+	// "missing": the states stay and a short code says what went wrong.
+	if code := s.dnsAskable(ctx, d.Name); code != "" {
+		if err := s.store.SaveDomainDNSError(ctx, d.ID, code, s.now()); err != nil {
+			s.log.Warn("the DNS state of the domain cannot be saved", "domain", d.Name, "err", err)
+		}
+		return
+	}
 	res := s.checkRecords(ctx, d.Name, picked)
 	for i, f := range fields {
 		*f = res[i]
@@ -120,6 +128,33 @@ func (s *Server) saveDNSState(ctx context.Context, d *store.Domain) {
 	if err := s.store.SaveDomainDNSState(ctx, d.ID, st); err != nil {
 		s.log.Warn("the DNS state of the domain cannot be saved", "domain", d.Name, "err", err)
 	}
+}
+
+// dnsAskable reports whether the DNS can be asked about this domain at
+// all. It returns "" when it can, and otherwise a short code: "resolver"
+// (no answer from our own resolver), "timeout" or "refused". A domain that
+// simply has no NS record of its own is not an error - the per-record
+// checks then say "missing", which is the truth.
+func (s *Server) dnsAskable(ctx context.Context, domain string) string {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	res := checkResolver(ctx, domain)
+	_, err := res.LookupNS(ctx, domain)
+	if err == nil {
+		return ""
+	}
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		switch {
+		case dnsErr.IsNotFound:
+			return "" // the name is answered for; it simply has no NS here
+		case dnsErr.IsTimeout:
+			return "timeout"
+		case strings.Contains(strings.ToLower(dnsErr.Err), "refused"):
+			return "refused"
+		}
+	}
+	return "resolver"
 }
 
 // verifyInDNS verifies a domain when its _emailzit record is in the public

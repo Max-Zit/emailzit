@@ -24,10 +24,21 @@ const (
 	ScopeCustomersWrite = "customers:write"
 	ScopeSSO            = "sso:create"
 	ScopeUsage          = "usage:read"
+	// ScopeMailboxesWrite creates a mailbox (with a one-time link by which
+	// its owner sets the first password) and changes what a mailbox
+	// forwards, answers automatically and shares.
+	ScopeMailboxesWrite = "mailboxes:write"
+	// ScopeMailboxesOffboard switches a mailbox off, signs it out
+	// everywhere and switches it on again. Nothing of it deletes anything:
+	// a mailbox that is off keeps receiving mail, only the sign-in stops.
+	ScopeMailboxesOffboard = "mailboxes:offboard"
+	// ScopeAuditRead reads the audit log.
+	ScopeAuditRead = "audit:read"
 )
 
 // Scopes lists all API scopes.
-var Scopes = []string{ScopeRead, ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO}
+var Scopes = []string{ScopeRead, ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO,
+	ScopeMailboxesWrite, ScopeMailboxesOffboard, ScopeAuditRead}
 
 // usernameAPI is the customer username shared with HostZit.
 var usernameAPI = regexp.MustCompile(`^[a-z][a-z0-9]{2,15}$`)
@@ -43,6 +54,14 @@ type APIToken struct {
 	ExpiresAt  *time.Time
 	LastUsedAt *time.Time
 	LastIP     string
+	// Approvals: every write of this token waits for a second
+	// administrator in EmailZit (four eyes for the API).
+	Approvals bool
+	// ApprovalsExceptContainment lets the two containment calls (switch a
+	// mailbox off, sign it out everywhere) run at once even while
+	// Approvals is on: an account that is sending spam has to stop now.
+	// Switching a mailbox back ON is never exempt.
+	ApprovalsExceptContainment bool
 }
 
 // Has reports a scope.
@@ -75,8 +94,27 @@ func (t *APIToken) AllowsIP(ip string) bool {
 	return false
 }
 
+// NewAPIToken describes a token to be made.
+type NewAPIToken struct {
+	Name   string
+	Scopes []string
+	IPs    []string
+	Days   int
+	By     string
+	// Approvals and ApprovalsExceptContainment: see APIToken. Both are off
+	// unless the administrator ticks them.
+	Approvals                  bool
+	ApprovalsExceptContainment bool
+}
+
 // CreateAPIToken makes a token and returns it (shown once).
 func (s *Store) CreateAPIToken(ctx context.Context, name string, scopes, ips []string, days int, by string) (string, *APIToken, error) {
+	return s.CreateAPITokenFull(ctx, NewAPIToken{Name: name, Scopes: scopes, IPs: ips, Days: days, By: by})
+}
+
+// CreateAPITokenFull makes a token with every setting.
+func (s *Store) CreateAPITokenFull(ctx context.Context, n NewAPIToken) (string, *APIToken, error) {
+	name, scopes, ips, days, by := n.Name, n.Scopes, n.IPs, n.Days, n.By
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 100 {
 		return "", nil, errors.New("give the token a name (up to 100 characters)")
@@ -108,14 +146,16 @@ func (s *Store) CreateAPIToken(ctx context.Context, name string, scopes, ips []s
 		list = append(list, n)
 	}
 	tok := "ezt_" + auth.RandomToken(32)
-	t := &APIToken{ID: NewID(), Name: name, Scopes: sc, AllowedIPs: list, CreatedBy: by, CreatedAt: s.now()}
+	t := &APIToken{ID: NewID(), Name: name, Scopes: sc, AllowedIPs: list, CreatedBy: by, CreatedAt: s.now(),
+		Approvals: n.Approvals, ApprovalsExceptContainment: n.Approvals && n.ApprovalsExceptContainment}
 	var exp any
 	if days > 0 {
 		e := s.now().Add(time.Duration(days) * 24 * time.Hour)
 		t.ExpiresAt, exp = &e, e
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO api_tokens(id, name, hash, scopes, allowed_ips, created_by, created_at, expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-		t.ID, name, auth.HashToken("api", tok), sc, list, by, t.CreatedAt, exp)
+	_, err := s.db.Exec(ctx, `INSERT INTO api_tokens(id, name, hash, scopes, allowed_ips, created_by, created_at, expires_at, approvals, approvals_except_containment)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+		t.ID, name, auth.HashToken("api", tok), sc, list, by, t.CreatedAt, exp, t.Approvals, t.ApprovalsExceptContainment)
 	if err != nil {
 		return "", nil, err
 	}
@@ -123,11 +163,11 @@ func (s *Store) CreateAPIToken(ctx context.Context, name string, scopes, ips []s
 }
 
 // #nosec G101 -- column names, not a credential
-const apiTokenCols = `id, name, scopes, allowed_ips, created_by, created_at, expires_at, last_used_at, last_ip`
+const apiTokenCols = `id, name, scopes, allowed_ips, created_by, created_at, expires_at, last_used_at, last_ip, approvals, approvals_except_containment`
 
 func scanAPIToken(row interface{ Scan(...any) error }) (*APIToken, error) {
 	t := &APIToken{}
-	err := row.Scan(&t.ID, &t.Name, &t.Scopes, &t.AllowedIPs, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt, &t.LastIP)
+	err := row.Scan(&t.ID, &t.Name, &t.Scopes, &t.AllowedIPs, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt, &t.LastIP, &t.Approvals, &t.ApprovalsExceptContainment)
 	return t, err
 }
 

@@ -134,8 +134,10 @@ func (s *Store) PurgeMailSessions(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE expires_at < $1`, s.now()); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(ctx, `DELETE FROM app_passwords WHERE kind='webmail' AND expires_at < $1`, s.now())
-	return err
+	if _, err := s.db.Exec(ctx, `DELETE FROM app_passwords WHERE kind='webmail' AND expires_at < $1`, s.now()); err != nil {
+		return err
+	}
+	return s.CleanPasswordLinks(ctx)
 }
 
 // MarkMailboxLogin records a successful sign-in.
@@ -175,6 +177,9 @@ func (s *Store) ChangeMailboxPassword(ctx context.Context, id, oldPw, newPw, kee
 		return err
 	}
 	if _, err := s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1 AND token_hash<>$2`, id, keepSession); err != nil {
+		return err
+	}
+	if err := s.DropPasswordLinks(ctx, id); err != nil {
 		return err
 	}
 	// The sessions are gone, but their webmail tokens are app passwords of

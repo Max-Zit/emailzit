@@ -105,6 +105,13 @@ func (s *Server) apiHandler() http.Handler {
 	// read: the read-only scope opens it as well. Only state is read this
 	// way - never a change, and never a customer's exported mail.
 	read := func(pattern, scope string, h http.HandlerFunc) { add(pattern, scope, true, h) }
+	// anyToken: every valid token opens the call, whatever its
+	// permissions. Only for a call that answers about the token's own
+	// requests and shows nothing of anybody else.
+	anyToken := func(pattern string, h http.HandlerFunc) {
+		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: anyScope})
+		mux.Handle(pattern, s.apiAuth(anyScope, false, h))
+	}
 	mux.HandleFunc("GET /api/v1/zit/info", s.apiInfo)
 	read("GET /api/v1/packages", store.ScopeCustomersRead, s.apiPackages)
 	read("GET /api/v1/customers", store.ScopeCustomersRead, s.apiCustomers)
@@ -128,6 +135,21 @@ func (s *Server) apiHandler() http.Handler {
 	read("GET /api/v1/domains/{id}/mailboxes", store.ScopeCustomersRead, s.apiDomainMailboxes)
 	read("GET /api/v1/domains/{id}/aliases", store.ScopeCustomersRead, s.apiDomainAliases)
 	need("POST /api/v1/customers/{id}/sso", store.ScopeSSO, s.apiCustomerSSO)
+	// Managing mailboxes (0.16). Nothing here is open to the read scope,
+	// and every one of them refuses a write without an Idempotency-Key.
+	need("POST /api/v1/domains/{id}/mailboxes", store.ScopeMailboxesWrite, s.apiMailboxCreate)
+	need("PUT /api/v1/mailboxes/{id}/forward", store.ScopeMailboxesOffboard, s.apiMailboxForward)
+	need("PUT /api/v1/mailboxes/{id}/auto_reply", store.ScopeMailboxesOffboard, s.apiMailboxAutoReply)
+	need("POST /api/v1/mailboxes/{id}/delegate", store.ScopeMailboxesOffboard, s.apiMailboxDelegate)
+	need("POST /api/v1/mailboxes/{id}/disable", store.ScopeMailboxesOffboard, s.apiMailboxDisable)
+	need("POST /api/v1/mailboxes/{id}/enable", store.ScopeMailboxesOffboard, s.apiMailboxEnable)
+	need("POST /api/v1/mailboxes/{id}/sessions/revoke", store.ScopeMailboxesOffboard, s.apiMailboxSignOut)
+	// What became of a write that is waiting for an administrator. Any
+	// valid token may ask about ITS OWN requests and sees nothing else, so
+	// a console does not need a second permission to learn what happened
+	// to the call it made.
+	anyToken("GET /api/v1/approvals/{id}", s.apiApprovalState)
+	read("GET /api/v1/audit", store.ScopeAuditRead, s.apiAuditList)
 	// pairing: step 1 carries the pairing code instead of a token, the
 	// other two the token of the paired HostZit
 	mux.HandleFunc("POST /api/v1/link/hostzit", s.handleLinkHostZit)
@@ -201,7 +223,7 @@ func (s *Server) apiAuth(scope string, alsoRead bool, next http.HandlerFunc) htt
 		if !ok {
 			return
 		}
-		if !t.Has(scope) && !(alsoRead && t.Has(store.ScopeRead)) {
+		if scope != anyScope && !t.Has(scope) && !(alsoRead && t.Has(store.ScopeRead)) {
 			missing := scope
 			if alsoRead {
 				missing = scope + " or " + store.ScopeRead
@@ -227,6 +249,10 @@ func (s *Server) apiAudit(r *http.Request, action, target, format string, args .
 	s.auditAs(r, "api:"+apiToken(r).Name, action, target, format, args...)
 }
 
+// anyScope marks a call every valid token opens, whatever its
+// permissions: it answers only about the token's own requests.
+const anyScope = "*"
+
 // apiVersion is the version of this API. It is raised only if a call ever
 // had to change shape; everything so far was added next to what was there.
 const apiVersion = 1
@@ -235,7 +261,10 @@ const apiVersion = 1
 // what it will get instead of trying every call (C1 of the Zit API
 // convention shared by all MaxZit products).
 var apiFeatures = []string{"customers", "usage", "sso", "exports", "imports", "hostzit-link",
-	"read-scope", "instance-id", "domains", "mailboxes", "aliases", "server-status", "trusted-api-clients"}
+	"read-scope", "instance-id", "domains", "mailboxes", "aliases", "server-status", "trusted-api-clients",
+	// 0.16: managing mailboxes
+	"mailboxes.disable", "sessions.revoke", "mailboxes.create", "mailboxes.forward",
+	"mailboxes.auto-reply", "mailboxes.delegate", "audit.read", "approvals"}
 
 // apiInfo says what this server is. Without a token it answers what it
 // always has. With one it adds the installation's own id and what the
@@ -263,7 +292,11 @@ func (s *Server) apiInfo(w http.ResponseWriter, r *http.Request) {
 		if scopes == nil {
 			scopes = []string{}
 		}
-		tok := map[string]any{"name": t.Name, "scopes": scopes, "expires_at": nil}
+		// approvals says whether this token's writes wait for an
+		// administrator, so a console can show or hide its Enable button
+		// without a trial call. It learns only what it may do anyway.
+		tok := map[string]any{"name": t.Name, "scopes": scopes, "expires_at": nil,
+			"approvals": t.Approvals, "approvals_except_containment": t.ApprovalsExceptContainment}
 		if t.ExpiresAt != nil {
 			tok["expires_at"] = t.ExpiresAt.UTC()
 		}

@@ -38,9 +38,13 @@ type apiDomain struct {
 	Disabled   bool              `json:"disabled"`
 	DNS        map[string]string `json:"dns"`
 	DNSChecked *time.Time        `json:"dns_checked_at"`
-	Selector   string            `json:"dkim_selector"`
-	Mailboxes  int               `json:"mailboxes_count"`
-	Aliases    int               `json:"aliases_count"`
+	// DNSError is empty when the last round could ask the DNS; otherwise
+	// "resolver", "timeout" or "refused", and the states above are those of
+	// the last round that worked. So "missing" always means missing.
+	DNSError  string `json:"dns_error,omitempty"`
+	Selector  string `json:"dkim_selector"`
+	Mailboxes int    `json:"mailboxes_count"`
+	Aliases   int    `json:"aliases_count"`
 }
 
 // apiCustomerDomains lists the mail domains of one customer.
@@ -72,6 +76,7 @@ func (s *Server) apiCustomerDomains(w http.ResponseWriter, r *http.Request) {
 			t := st.CheckedAt.UTC()
 			item.DNSChecked = &t
 		}
+		item.DNSError = st.Error
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})

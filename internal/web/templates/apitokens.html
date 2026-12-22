@@ -20,7 +20,7 @@
     <thead><tr><th>{{.T "Name"}}</th><th>{{.T "Permissions"}}</th><th class="hide-sm">{{.T "Valid until"}}</th><th class="hide-sm">{{.T "Last used"}}</th><th></th></tr></thead>
     <tbody>{{range .Data.List}}<tr>
       <td><b>{{.Name}}</b>{{if .AllowedIPs}}<br><small class="muted mono">{{join .AllowedIPs ", "}}</small>{{end}}</td>
-      <td class="small mono">{{join .Scopes ", "}}</td>
+      <td class="small mono">{{join .Scopes ", "}}{{if .Approvals}}<br><span class="muted">{{$.T "changes need approval"}}{{if .ApprovalsExceptContainment}} ({{$.T "containment exempt"}}){{end}}</span>{{end}}</td>
       <td class="hide-sm small">{{if .ExpiresAt}}{{$.Time .ExpiresAt}}{{else}}{{$.T "no limit"}}{{end}}</td>
       <td class="hide-sm small muted">{{if .LastUsedAt}}{{$.Ago .LastUsedAt}}{{with .LastIP}} · <span class="mono">{{.}}</span>{{end}}{{else}}{{$.T "never"}}{{end}}</td>
       <td class="actions"><form method="post" action="/settings/api/{{.ID}}/delete" data-confirm="{{$.T "Revoke the token %s? Systems using it stop working." .Name}}"><button class="ghost sm">{{$.T "Revoke"}}</button></form></td>
@@ -33,7 +33,16 @@
       <label>{{.T "Valid for (days)"}}<input type="number" name="days" value="365" min="0" max="3650" class="num-sm"><small>{{.T "0 = no limit"}}</small></label>
     </div>
     <fieldset><legend>{{.T "Permissions"}}</legend>
-      {{range .Data.Scopes}}<label class="check"><input type="checkbox" name="scope" value="{{.}}" checked><span class="mono">{{.}}</span></label>{{end}}
+      {{range .Data.Scopes}}<label class="check"><input type="checkbox" name="scope" value="{{.}}" {{if index $.Data.Ticked .}}checked{{end}}><span class="mono">{{.}}</span></label>{{end}}
+    </fieldset>
+    <fieldset><legend>{{.T "Approval for changes through this token"}}</legend>
+      <label class="check"><input type="checkbox" name="approvals" value="1" {{if not .Data.TwoAdmins}}disabled{{end}}><span>{{.T "API changes need approval in EmailZit"}}</span></label>
+      <label class="check"><input type="checkbox" name="approvals_except_containment" value="1" {{if not .Data.TwoAdmins}}disabled{{end}}><span>{{.T "except containment (switch a mailbox off, sign it out everywhere)"}}</span></label>
+      {{if .Data.TwoAdmins}}
+      <small class="muted">{{.T "With approval on, a change through this token is stored and runs only when an administrator approves it under Approvals; the call answers 202 with an approval_id. Containment can be exempt, because an account that is sending spam has to stop at once — switching a mailbox back on is never exempt and works only on a token with approval."}}</small>
+      {{else}}
+      <small class="muted">{{.T "Approval needs at least two active administrators on this server (nobody approves their own request)."}}</small>
+      {{end}}
     </fieldset>
     <label>{{.T "Allowed addresses"}} <small>{{.T "optional"}}</small><textarea name="ips" rows="2" spellcheck="false" placeholder="203.0.113.10"></textarea><small>{{.T "One address or network per line; empty = any address. Write every address of the other server, IPv4 and IPv6 — it may come over either of them."}}</small></label>
     <div><button class="primary">{{template "icon" "plus"}}{{.T "Create token"}}</button></div>
@@ -43,7 +52,7 @@
   <h2>{{.T "How to use the API"}}</h2>
   <pre class="small">curl -H "Authorization: Bearer ezt_…" https://{{.Host}}/api/v1/customers
 GET  /api/v1/zit/info                     (no token: product, version, api_version, features)
-                                          (with a token also instance_id and token{name,scopes,expires_at})
+                                          (with a token also instance_id and token{name,scopes,expires_at,approvals})
 GET  /api/v1/packages
 GET  /api/v1/customers                    ?q= &amp;status= &amp;limit= &amp;cursor=
 POST /api/v1/customers                    {"id","external_id","username","name","email","package"}  Idempotency-Key
@@ -64,7 +73,21 @@ POST /api/v1/customers/{id}/import?format=emailzit|cpanel   body: the .tar.gz �
 GET  /api/v1/customers/{id}/domains       → per domain: dns{mx,spf,dkim,dmarc,mta_sts,tlsrpt}, counts
 GET  /api/v1/domains/{id}/mailboxes       ?cursor= &amp;limit=  address, quota, used, status, forward_to
 GET  /api/v1/domains/{id}/aliases         ?cursor= &amp;limit=  address, destinations, send_as
-GET  /api/v1/server/status                → services, queue, disk, certificate, update, backup (WatchZit)</pre>
+GET  /api/v1/server/status                → services, queue, disk, certificate, update, backup (WatchZit)
+
+Managing mailboxes (every one of these needs an Idempotency-Key):
+POST /api/v1/domains/{id}/mailboxes       {"local_part","display_name","quota_mb","package","send_link_to"}
+                                          mailboxes:write → the owner sets the first password through a
+                                          one-time link sent to send_link_to (72 h, one use)
+PUT  /api/v1/mailboxes/{id}/forward       {"to":["…"],"keep_copy":true}        mailboxes:offboard
+PUT  /api/v1/mailboxes/{id}/auto_reply    {"on","subject","body","from","until","days"}
+POST /api/v1/mailboxes/{id}/delegate      {"to_mailbox","folder","rights"}     (same customer only)
+POST /api/v1/mailboxes/{id}/disable       the sign-in stops; mail keeps arriving, nothing is deleted
+POST /api/v1/mailboxes/{id}/sessions/revoke  every session ends; app passwords are kept
+POST /api/v1/mailboxes/{id}/enable        only on a token with approval, else 409
+GET  /api/v1/approvals/{id}               → {"status":"waiting|approved|rejected|expired","decided_by"}
+GET  /api/v1/audit                        ?customer= &amp;q= &amp;cursor= &amp;limit=   audit:read</pre>
+  <p class="muted small">{{.T "Entries written before version 0.16 carry no customer of their own: the customer filter of the audit matches those by their text, so the older part of the log may be incomplete for one customer."}}</p>
 </section>
 </div>
 </div>

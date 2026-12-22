@@ -134,7 +134,9 @@ func TestRoles(t *testing.T) {
 		for sc, tk := range tokens {
 			// the read-only scope opens the readings as well, and only
 			// those: everything else must still refuse it
-			own := sc == rt.who || (sc == store.ScopeRead && rt.alsoRead)
+			// anyScope marks a call every valid token opens and that shows
+			// nothing but the token's own requests.
+			own := sc == rt.who || rt.who == anyScope || (sc == store.ScopeRead && rt.alsoRead)
 			code, _ := call(t, h, method, path, tk, "{}")
 			if !own && code != http.StatusForbidden {
 				t.Errorf("API %s %s needs %s: a %s token got %d", method, path, rt.who, sc, code)

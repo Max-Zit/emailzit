@@ -367,3 +367,40 @@ func (s *Store) HideUpdateNotice(ctx context.Context, userID int64, version stri
 	_, err := s.db.Exec(ctx, `UPDATE users SET update_hidden_version=$2, update_hidden_until=$3 WHERE id=$1`, userID, version, until)
 	return err
 }
+
+// IsActiveAdmin reports whether a user is an administrator who can sign
+// in. The tokens of a connected console (CONNECT v1) are checked against
+// this at the exchange and at every call: a connection ends with the
+// person who approved it.
+func (s *Store) IsActiveAdmin(ctx context.Context, id int64) (bool, error) {
+	if id == 0 {
+		return false, nil
+	}
+	var ok bool
+	err := s.db.QueryRow(ctx, `SELECT role = 'admin' AND NOT disabled FROM users WHERE id=$1`, id).Scan(&ok)
+	if err != nil {
+		return false, notFound(err)
+	}
+	return ok, nil
+}
+
+// SignsInElsewhere reports whether an account has no password of its own,
+// so it signs in only through a directory or SSO. Such an account can be
+// taken away where this server cannot see it, which is why CONNECT v1
+// gives its connections a quarter of the lifetime.
+//
+// EmailZit's company sign-in (OIDC) does not CREATE accounts: it signs in
+// a staff account that exists here and has a password, so today this is
+// always false. It is asked anyway, so the rule is in the code and not
+// only in the specification, and so an account without a password gets
+// the short lifetime if that ever becomes possible.
+func (s *Store) SignsInElsewhere(ctx context.Context, id int64) (bool, error) {
+	if id == 0 {
+		return false, nil
+	}
+	var hash string
+	if err := s.db.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1`, id).Scan(&hash); err != nil {
+		return false, notFound(err)
+	}
+	return strings.TrimSpace(hash) == "" || strings.HasPrefix(hash, "!"), nil
+}

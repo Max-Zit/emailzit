@@ -455,6 +455,8 @@ func (s *Server) Handler() http.Handler {
 	admin("POST /settings/hostzit/code", s.handleHostZitCode)
 	admin("POST /settings/hostzit/scope", s.handleHostZitScope)
 	admin("POST /settings/hostzit/unlink", s.handleHostZitUnlink)
+	admin("GET /settings/connections", s.handleConnectList)
+	admin("POST /settings/connections/{id}/end", s.fourEyes("connect.end", s.handleConnectEnd))
 	admin("GET /settings/api", s.handleAPITokens)
 	admin("POST /settings/api", s.handleAPITokenCreate)
 	admin("POST /settings/api/{id}/delete", s.fourEyes("apitoken.delete", s.handleAPITokenDelete))
@@ -484,6 +486,9 @@ func (s *Server) Handler() http.Handler {
 	// the one-time page on which the owner of a new mailbox sets its
 	// first password: no sign-in, the link itself is the proof
 	s.setPasswordRoutes(mux)
+	// CONNECT v1: the page on which an administrator connects a central
+	// console with one click (the two API calls are in apiHandler)
+	s.connectRoutes(mux)
 	// what an approved API write runs (four eyes for a central console)
 	s.registerAPIApprovals()
 
@@ -675,4 +680,7 @@ type routeInfo struct {
 	// alsoRead marks an API route that the read-only scope opens as well
 	// as the scope in who.
 	alsoRead bool
+	// also is a second scope that opens the route (a narrow scope carved
+	// out of a wide one).
+	also string
 }

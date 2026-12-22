@@ -34,11 +34,16 @@ const (
 	ScopeMailboxesOffboard = "mailboxes:offboard"
 	// ScopeAuditRead reads the audit log.
 	ScopeAuditRead = "audit:read"
+	// ScopeCustomersSuspend opens only suspend and unsuspend of a customer.
+	// customers:write opens them too, but that one also creates,
+	// terminates, changes packages, exports and imports - a whole role,
+	// which the action token of a connected console may not have.
+	ScopeCustomersSuspend = "customers:suspend"
 )
 
 // Scopes lists all API scopes.
 var Scopes = []string{ScopeRead, ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO,
-	ScopeMailboxesWrite, ScopeMailboxesOffboard, ScopeAuditRead}
+	ScopeMailboxesWrite, ScopeMailboxesOffboard, ScopeAuditRead, ScopeCustomersSuspend}
 
 // usernameAPI is the customer username shared with HostZit.
 var usernameAPI = regexp.MustCompile(`^[a-z][a-z0-9]{2,15}$`)
@@ -62,6 +67,9 @@ type APIToken struct {
 	// Approvals is on: an account that is sending spam has to stop now.
 	// Switching a mailbox back ON is never exempt.
 	ApprovalsExceptContainment bool
+	// ApproverID is the administrator who approved a connected console
+	// (CONNECT v1); the token ends with that account. 0 = made by hand.
+	ApproverID int64
 }
 
 // Has reports a scope.
@@ -105,6 +113,10 @@ type NewAPIToken struct {
 	// unless the administrator ticks them.
 	Approvals                  bool
 	ApprovalsExceptContainment bool
+	// ApproverID is the administrator who approved a connected console
+	// (CONNECT v1); the token ends when that account is disabled, deleted
+	// or is no longer an administrator. 0 = a token made by hand.
+	ApproverID int64
 }
 
 // CreateAPIToken makes a token and returns it (shown once).
@@ -119,31 +131,13 @@ func (s *Store) CreateAPITokenFull(ctx context.Context, n NewAPIToken) (string, 
 	if name == "" || len(name) > 100 {
 		return "", nil, errors.New("give the token a name (up to 100 characters)")
 	}
-	known := map[string]bool{}
-	for _, sc := range Scopes {
-		known[sc] = true
+	sc, err := cleanScopes(scopes)
+	if err != nil {
+		return "", nil, err
 	}
-	var sc []string
-	for _, x := range scopes {
-		if known[x] {
-			sc = append(sc, x)
-		}
-	}
-	if len(sc) == 0 {
-		return "", nil, errors.New("choose at least one permission")
-	}
-	list := []string{}
-	for _, n := range ips {
-		n = strings.TrimSpace(n)
-		if n == "" {
-			continue
-		}
-		if _, err := netip.ParsePrefix(n); err != nil {
-			if _, err := netip.ParseAddr(n); err != nil {
-				return "", nil, errors.New("an address of the list is not valid")
-			}
-		}
-		list = append(list, n)
+	list, err := cleanIPs(ips)
+	if err != nil {
+		return "", nil, err
 	}
 	tok := "ezt_" + auth.RandomToken(32)
 	t := &APIToken{ID: NewID(), Name: name, Scopes: sc, AllowedIPs: list, CreatedBy: by, CreatedAt: s.now(),
@@ -153,9 +147,14 @@ func (s *Store) CreateAPITokenFull(ctx context.Context, n NewAPIToken) (string, 
 		e := s.now().Add(time.Duration(days) * 24 * time.Hour)
 		t.ExpiresAt, exp = &e, e
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO api_tokens(id, name, hash, scopes, allowed_ips, created_by, created_at, expires_at, approvals, approvals_except_containment)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		t.ID, name, auth.HashToken("api", tok), sc, list, by, t.CreatedAt, exp, t.Approvals, t.ApprovalsExceptContainment)
+	var approver any
+	if n.ApproverID != 0 {
+		approver = n.ApproverID
+		t.ApproverID = n.ApproverID
+	}
+	_, err = s.db.Exec(ctx, `INSERT INTO api_tokens(id, name, hash, scopes, allowed_ips, created_by, created_at, expires_at, approvals, approvals_except_containment, approver_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+		t.ID, name, auth.HashToken("api", tok), sc, list, by, t.CreatedAt, exp, t.Approvals, t.ApprovalsExceptContainment, approver)
 	if err != nil {
 		return "", nil, err
 	}
@@ -163,11 +162,11 @@ func (s *Store) CreateAPITokenFull(ctx context.Context, n NewAPIToken) (string, 
 }
 
 // #nosec G101 -- column names, not a credential
-const apiTokenCols = `id, name, scopes, allowed_ips, created_by, created_at, expires_at, last_used_at, last_ip, approvals, approvals_except_containment`
+const apiTokenCols = `id, name, scopes, allowed_ips, created_by, created_at, expires_at, last_used_at, last_ip, approvals, approvals_except_containment, COALESCE(approver_id, 0)`
 
 func scanAPIToken(row interface{ Scan(...any) error }) (*APIToken, error) {
 	t := &APIToken{}
-	err := row.Scan(&t.ID, &t.Name, &t.Scopes, &t.AllowedIPs, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt, &t.LastIP, &t.Approvals, &t.ApprovalsExceptContainment)
+	err := row.Scan(&t.ID, &t.Name, &t.Scopes, &t.AllowedIPs, &t.CreatedBy, &t.CreatedAt, &t.ExpiresAt, &t.LastUsedAt, &t.LastIP, &t.Approvals, &t.ApprovalsExceptContainment, &t.ApproverID)
 	return t, err
 }
 
@@ -200,6 +199,16 @@ func (s *Store) APITokenBySecret(ctx context.Context, tok, ip string) (*APIToken
 	}
 	if t.ExpiresAt != nil && s.now().After(*t.ExpiresAt) {
 		return nil, ErrExpired
+	}
+	// A token of a connected console belongs to the administrator who
+	// approved it (CONNECT v1): it ends when that account is disabled,
+	// deleted or is no longer an administrator. A token made by hand has no
+	// approver and is not touched by this.
+	if t.ApproverID != 0 {
+		var ok bool
+		if err := s.db.QueryRow(ctx, `SELECT role = 'admin' AND NOT disabled FROM users WHERE id=$1`, t.ApproverID).Scan(&ok); err != nil || !ok {
+			return nil, ErrNotFound
+		}
 	}
 	if t.LastUsedAt == nil || s.now().Sub(*t.LastUsedAt) > time.Minute || t.LastIP != ip {
 		_, _ = s.db.Exec(ctx, `UPDATE api_tokens SET last_used_at=$2, last_ip=$3 WHERE id=$1`, t.ID, s.now(), ip)
@@ -358,4 +367,44 @@ func (s *Store) SetDomainDNS(ctx context.Context, id string, managed bool, note 
 	}
 	_, err := s.db.Exec(ctx, `UPDATE domains SET dns_managed=$2, dns_note=$3, dns_at=now() WHERE id=$1`, id, managed, note)
 	return err
+}
+
+// cleanScopes keeps the permissions this version knows and refuses an
+// empty list: a token that may do nothing is a mistake, not a safe token.
+func cleanScopes(scopes []string) ([]string, error) {
+	known := map[string]bool{}
+	for _, sc := range Scopes {
+		known[sc] = true
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, x := range scopes {
+		if known[x] && !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("choose at least one permission")
+	}
+	return out, nil
+}
+
+// cleanIPs checks the address list of a token (single addresses and
+// networks; an empty list means any address).
+func cleanIPs(ips []string) ([]string, error) {
+	out := []string{}
+	for _, n := range ips {
+		n = strings.TrimSpace(n)
+		if n == "" {
+			continue
+		}
+		if _, err := netip.ParsePrefix(n); err != nil {
+			if _, err := netip.ParseAddr(n); err != nil {
+				return nil, errors.New("an address of the list is not valid")
+			}
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }

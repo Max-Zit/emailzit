@@ -1,0 +1,29 @@
+{{template "app" .}}
+{{define "content"}}
+<h1>{{.T "Settings"}}</h1>
+<div class="settings">
+{{template "settingstabs" .}}
+<div class="settings-body">
+<section class="panel">
+  <h2>{{template "icon" "link"}}{{.T "FullZit connections"}}</h2>
+  <p class="muted">{{.T "A central console is connected with one click: it sends you here, you allow it, and the two servers exchange the tokens. The tokens are ordinary API tokens of this panel — you see them under REST API and can revoke them there as well. A connection ends when you end it here, when the console ends it, or when the account that allowed it is disabled or is no longer an administrator."}}</p>
+  {{if .Data.List}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{.T "Console"}}</th><th>{{.T "May"}}</th><th class="hide-sm">{{.T "Allowed by"}}</th><th class="hide-sm">{{.T "Since"}}</th><th class="hide-sm">{{.T "Valid until"}}</th><th class="hide-sm">{{.T "Last used"}}</th><th></th></tr></thead>
+    <tbody>{{range .Data.List}}<tr>
+      <td><b class="mono">{{.Origin}}</b>{{with .Name}}<br><small class="muted">{{.}}</small>{{end}}<br><small class="muted mono">{{.Address}}</small></td>
+      <td class="small">{{if eq .Access "read_act"}}{{$.T "read and act"}}{{else}}{{$.T "read only"}}{{end}}{{if .ExtraEnable}}<br><small class="muted">{{$.T "may enable mailboxes with an approval"}}</small>{{end}}</td>
+      <td class="hide-sm small">{{if .Approver}}{{.Approver}}{{else}}<span class="muted">{{$.T "the account is gone"}}</span>{{end}}</td>
+      <td class="hide-sm small">{{$.Time .CreatedAt}}</td>
+      <td class="hide-sm small">{{if .ExpiresAt}}{{$.Time .ExpiresAt}}{{else}}<span class="muted">{{$.T "no limit"}}</span>{{end}}</td>
+      <td class="hide-sm small muted">{{if .LastUsedAt}}{{$.Ago .LastUsedAt}}{{else}}{{$.T "never"}}{{end}}</td>
+      <td class="actions"><form method="post" action="/settings/connections/{{.ID}}/end" data-confirm="{{$.T "End the connection with %s? Its tokens stop working at once." .Origin}}"><button class="ghost sm">{{$.T "End"}}</button></form></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}
+  <p>{{.T "No console is connected. Start in the console itself; it sends you to a page of this panel where you allow it."}}</p>
+  {{end}}
+</section>
+</div>
+</div>
+{{end}}

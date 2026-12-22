@@ -55,10 +55,13 @@ if [ -n "$VERSION" ]; then
 else
     BASE="$SOURCE/latest/download"
 fi
-case "$SOURCE" in https://github.com/*) ;; *) BASE="$SOURCE" ;; esac
+# EMAILZIT_SOURCE is the releases ROOT, as the default above shows, and a
+# mirror mirrors that layout (download/v<version>/… and latest/download/…).
+# It is not a flat directory: changing that silently would send an existing
+# mirror looking in the wrong place.
 
 echo "Fetching the signed release manifest …"
-curl -fsSL -o "$TMP/manifest.json" "$BASE/manifest.json" || { echo "no release found at $BASE" >&2; exit 1; }
+curl -fsSL -o "$TMP/manifest.json" "$BASE/manifest.json" || { echo "could not find a release at $BASE" >&2; exit 1; }
 curl -fsSL -o "$TMP/manifest.json.sig" "$BASE/manifest.json.sig" || { echo "the release has no signature" >&2; exit 1; }
 base64 -d "$TMP/manifest.json.sig" > "$TMP/sig.bin"
 OK=0

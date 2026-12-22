@@ -58,7 +58,7 @@ GET  /api/v1/customers                    ?q= &amp;status= &amp;limit= &amp;curs
 POST /api/v1/customers                    {"id","external_id","username","name","email","package"}  Idempotency-Key
 GET  /api/v1/customers/{id|ext:ID}
 PATCH /api/v1/customers/{id}              {"name","email","external_id","username"}
-POST /api/v1/customers/{id}/suspend       {"reason"}
+POST /api/v1/customers/{id}/suspend       {"reason"}            customers:write or customers:suspend
 POST /api/v1/customers/{id}/unsuspend
 POST /api/v1/customers/{id}/terminate
 PUT  /api/v1/customers/{id}/package       {"package"}
@@ -73,6 +73,9 @@ POST /api/v1/customers/{id}/import?format=emailzit|cpanel   body: the .tar.gz �
 GET  /api/v1/customers/{id}/domains       → per domain: dns{mx,spf,dkim,dmarc,mta_sts,tlsrpt}, counts
 GET  /api/v1/domains/{id}/mailboxes       ?cursor= &amp;limit=  address, quota, used, status, forward_to
 GET  /api/v1/domains/{id}/aliases         ?cursor= &amp;limit=  address, destinations, send_as
+GET  /api/v1/connect                     (no token: {"version":1}; 404 = not offered)
+POST /api/v1/connect/token               {"code","code_verifier","redirect_uri"}  (no token)
+DELETE /api/v1/connect                   with the connection's read token: ends it
 GET  /api/v1/server/status                → services, queue, disk, certificate, update, backup (WatchZit)
 
 Managing mailboxes (every one of these needs an Idempotency-Key):

@@ -1,0 +1,42 @@
+{{template "guest" .}}
+{{define "content"}}
+{{if .Data.Bounce}}
+<h1>{{.T "Connect a console"}}</h1>
+<p>{{.T "One more step on this panel."}}</p>
+<p class="mt"><a class="btn primary" href="{{.Data.Bounce}}">{{.T "Continue"}}</a></p>
+{{else if .Data.Err}}
+<h1>{{.T "Connect a console"}}</h1>
+<p>{{.T "Nothing was connected. Start again in the console that asked."}}</p>
+{{else}}
+<h1>{{.T "Connect a console"}}</h1>
+<p>{{.T "A console asks to be connected with this mail server:"}}</p>
+<p class="mono"><b>{{.Data.Origin}}</b></p>
+<p class="muted small">{{.T "It calls itself %s (%s). That name is text the console sent and proves nothing — the address above is what counts." .Data.Name .Data.ClientName}}</p>
+<form method="post" action="/connect" class="stack">
+  <input type="hidden" name="req" value="{{.Data.Req}}">
+  <fieldset><legend>{{.T "What it gets"}}</legend>
+    <label class="check"><input type="checkbox" checked disabled><span>{{.T "Read everything this panel shows (never a password, never mail)"}}</span></label>
+    {{if eq .Data.Access "read_act"}}
+    <label class="check"><input type="checkbox" name="act" value="1" checked><span>{{.T "Carry out actions: suspend and unsuspend a customer; create a mailbox, switch one off, sign it out, forwarding, auto-reply, delegation; read the audit log"}}</span></label>
+    {{end}}
+    <label class="check"><input type="checkbox" name="extra_enable" value="1" {{if not .Data.TwoAdmins}}disabled{{end}}><span>{{.T "Enable mailboxes, with a second administrator's approval"}}</span></label>
+    {{if not .Data.TwoAdmins}}<small class="muted">{{.T "That needs at least two active administrators on this server (nobody approves their own request)."}}</small>
+    {{else if .Data.HasEnable}}<small class="muted">{{.T "The connection that exists now has this. Leaving the box empty takes it away."}}</small>{{end}}
+  </fieldset>
+  <label>{{.T "Address of that console"}}
+    <input name="address" value="{{.Data.Known}}" required spellcheck="false" autocomplete="off" inputmode="url" placeholder="console.example.com">
+    <small>{{if .Data.Known}}{{.T "This panel knows this console at that address."}}{{else}}{{.T "This panel does not know this console yet: type its address as YOU know it, not as the link claims. Anybody can send you such a link."}}{{end}}</small>
+  </label>
+  {{if .Data.Code2FA}}
+  <label>{{.T "Your authenticator code"}}<input name="code" required autocomplete="one-time-code" inputmode="numeric" autofocus><small>{{.T "Approving hands out access to this server, so confirm it is you."}}</small></label>
+  {{else}}
+  <label>{{.T "Your password"}}<input type="password" name="password" required autocomplete="current-password" autofocus><small>{{.T "Approving hands out access to this server, so confirm it is you."}}</small></label>
+  {{end}}
+  <p class="muted small">{{.T "The tokens are limited to the address the other server really calls from, and they end when your account is disabled or is no longer an administrator."}}</p>
+  <div class="row">
+    <button class="primary" name="decision" value="allow">{{.T "Allow"}}</button>
+    <button class="ghost" name="decision" value="cancel">{{.T "Cancel"}}</button>
+  </div>
+</form>
+{{end}}
+{{end}}

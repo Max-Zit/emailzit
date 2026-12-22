@@ -103,3 +103,33 @@ func HashToken(purpose, token string) string {
 	h := sha256.Sum256([]byte("emailzit:" + purpose + ":" + token))
 	return hex.EncodeToString(h[:])
 }
+
+// PKCEMatches checks a PKCE code verifier against the challenge that was
+// stored when the connection was approved (RFC 7636, S256 only: the
+// challenge is the base64url of the SHA-256 of the verifier, without
+// padding). The "plain" method is not accepted - it would make the
+// challenge and the verifier the same secret, which is the whole point of
+// PKCE undone.
+func PKCEMatches(challenge, verifier string) bool {
+	if len(challenge) == 0 || len(verifier) < 43 || len(verifier) > 128 {
+		return false
+	}
+	for _, r := range verifier {
+		// the unreserved characters of RFC 7636
+		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' || r == '_' || r == '~') {
+			return false
+		}
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	want := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(want), []byte(challenge)) == 1
+}
+
+// ValidPKCEChallenge checks the shape of a challenge a console sends.
+func ValidPKCEChallenge(c string) bool {
+	if len(c) != 43 {
+		return false
+	}
+	_, err := base64.RawURLEncoding.DecodeString(c)
+	return err == nil
+}

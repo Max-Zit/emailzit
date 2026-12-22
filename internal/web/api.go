@@ -105,6 +105,13 @@ func (s *Server) apiHandler() http.Handler {
 	// read: the read-only scope opens it as well. Only state is read this
 	// way - never a change, and never a customer's exported mail.
 	read := func(pattern, scope string, h http.HandlerFunc) { add(pattern, scope, true, h) }
+	// alsoNeed: a second scope opens the call as well. Used where a narrow
+	// scope was carved out of a wide one (customers:suspend out of
+	// customers:write), so a token that exists keeps working.
+	alsoNeed := func(pattern, scope, other string, h http.HandlerFunc) {
+		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: scope, also: other})
+		mux.Handle(pattern, s.apiAuthAny(h, scope, other))
+	}
 	// anyToken: every valid token opens the call, whatever its
 	// permissions. Only for a call that answers about the token's own
 	// requests and shows nothing of anybody else.
@@ -118,8 +125,12 @@ func (s *Server) apiHandler() http.Handler {
 	need("POST /api/v1/customers", store.ScopeCustomersWrite, s.apiCustomerCreate)
 	read("GET /api/v1/customers/{id}", store.ScopeCustomersRead, s.apiCustomer)
 	need("PATCH /api/v1/customers/{id}", store.ScopeCustomersWrite, s.apiCustomerUpdate)
-	need("POST /api/v1/customers/{id}/suspend", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerSuspended))
-	need("POST /api/v1/customers/{id}/unsuspend", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerActive))
+	// Suspend and unsuspend are also opened by the narrow scope
+	// customers:suspend, which a connected console gets instead of the
+	// wide customers:write (that one also creates, terminates, exports
+	// and imports - a whole role).
+	alsoNeed("POST /api/v1/customers/{id}/suspend", store.ScopeCustomersWrite, store.ScopeCustomersSuspend, s.apiCustomerStatus(store.CustomerSuspended))
+	alsoNeed("POST /api/v1/customers/{id}/unsuspend", store.ScopeCustomersWrite, store.ScopeCustomersSuspend, s.apiCustomerStatus(store.CustomerActive))
 	need("POST /api/v1/customers/{id}/terminate", store.ScopeCustomersWrite, s.apiCustomerStatus(store.CustomerTerminated))
 	need("PUT /api/v1/customers/{id}/package", store.ScopeCustomersWrite, s.apiCustomerPackage)
 	need("PUT /api/v1/customers/{id}/mailbox-packages", store.ScopeCustomersWrite, s.apiCustomerMailboxPackages)
@@ -150,6 +161,12 @@ func (s *Server) apiHandler() http.Handler {
 	// to the call it made.
 	anyToken("GET /api/v1/approvals/{id}", s.apiApprovalState)
 	read("GET /api/v1/audit", store.ScopeAuditRead, s.apiAuditList)
+	// CONNECT v1: a central console is connected with one click. The first
+	// two calls carry no token at all (the code of the connection is the
+	// proof), the third the console's own read token.
+	mux.HandleFunc("GET /api/v1/connect", s.apiConnectVersion)
+	mux.HandleFunc("POST /api/v1/connect/token", s.apiConnectToken)
+	anyToken("DELETE /api/v1/connect", s.apiConnectDelete)
 	// pairing: step 1 carries the pairing code instead of a token, the
 	// other two the token of the paired HostZit
 	mux.HandleFunc("POST /api/v1/link/hostzit", s.handleLinkHostZit)
@@ -231,18 +248,24 @@ func (s *Server) apiAuth(scope string, alsoRead bool, next http.HandlerFunc) htt
 			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+missing, "")
 			return
 		}
-		ctx := context.WithValue(r.Context(), apiCtxKey{}, t)
-		switch l, err := s.store.HostZitLinkByToken(r.Context(), t.ID); {
-		case err == nil:
-			ctx = context.WithValue(ctx, apiLinkKey{}, l)
-		case t.CreatedBy == pairingBy:
-			// a token the pairing made for a link that is gone does
-			// nothing any more, even if it was not revoked
-			apiError(w, http.StatusUnauthorized, "unauthorized", "the API token is not valid", "")
-			return
-		}
-		next(w, r.WithContext(ctx))
+		s.apiWithToken(w, r, t, next)
 	})
+}
+
+// apiWithToken puts the token (and the HostZit link it belongs to) into
+// the request and runs the call.
+func (s *Server) apiWithToken(w http.ResponseWriter, r *http.Request, t *store.APIToken, next http.HandlerFunc) {
+	ctx := context.WithValue(r.Context(), apiCtxKey{}, t)
+	switch l, err := s.store.HostZitLinkByToken(r.Context(), t.ID); {
+	case err == nil:
+		ctx = context.WithValue(ctx, apiLinkKey{}, l)
+	case t.CreatedBy == pairingBy:
+		// a token the pairing made for a link that is gone does nothing
+		// any more, even if it was not revoked
+		apiError(w, http.StatusUnauthorized, "unauthorized", "the API token is not valid", "")
+		return
+	}
+	next(w, r.WithContext(ctx))
 }
 
 func (s *Server) apiAudit(r *http.Request, action, target, format string, args ...any) {
@@ -769,4 +792,26 @@ func (s *Server) oneClickLogin(ctx context.Context, c *store.Customer) (*store.U
 		}
 	}
 	return nil, err
+}
+
+// apiAuthAny opens a call to either of two scopes. It exists for the
+// narrow scopes carved out of a wide one: customers:suspend opens suspend
+// and unsuspend, and customers:write - which every billing system already
+// has - keeps opening them as well.
+func (s *Server) apiAuthAny(next http.HandlerFunc, scopes ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t, ok := s.apiTokenOf(w, r)
+		if !ok {
+			return
+		}
+		has := false
+		for _, sc := range scopes {
+			has = has || t.Has(sc)
+		}
+		if !has {
+			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+strings.Join(scopes, " or "), "")
+			return
+		}
+		s.apiWithToken(w, r, t, next)
+	})
 }

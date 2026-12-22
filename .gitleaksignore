@@ -1,3 +1,8 @@
 # False positives (checked by hand).
 # The alphabet of app passwords (letters and digits without look-alikes), not a key.
 dea558628aa4ff709421129dc715fe71dc10527d:internal/store/mail.go:generic-api-key:1008
+
+# A made-up token in a config test, in the commit that added it: the
+# rendered file cannot be checked without one. The line carries
+# gitleaks:allow, but the history keeps the version before it.
+b13663a8964abec89dd1bf2fe266c52f14591482:internal/mailconf/mailconf_test.go:generic-api-key:445

@@ -442,8 +442,8 @@ func TestRenderSenderRule(t *testing.T) {
 	base := Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
 		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key", Rspamd: true}
 	with := base
-	// not a secret: a made-up token so the rendered file can be checked  gitleaks:allow
-	with.AuthPolicyToken = "abcdef0123456789abcdef0123456789"
+	// not a secret: a made-up token so the rendered file can be checked
+	with.AuthPolicyToken = "abcdef0123456789abcdef0123456789" // gitleaks:allow
 	files, err := Render(with)
 	if err != nil {
 		t.Fatal(err)

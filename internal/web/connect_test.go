@@ -461,3 +461,55 @@ func connectTemplate(t *testing.T) string {
 	}
 	return string(b)
 }
+
+// TestConnectPageIsAdminsOnly: an operator or a viewer gets 403 on the
+// page and on the decision, signed out it is the sign-in and afterwards
+// the page again.
+func TestConnectPageIsAdminsOnly(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	s.DevNo2FA = true
+	const pw = "correct horse battery staple"
+	for _, r := range []string{store.RoleOperator, store.RoleViewer} {
+		if _, err := st.CreateUser(ctx, store.NewUser{Username: "u" + r, Password: pw, Role: r}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	q := connectQuery("https://fullzit.example.com/connect/callback")
+	q.Set("b", "1")
+	for _, role := range []string{store.RoleOperator, store.RoleViewer} {
+		jar, _ := cookiejar.New(nil)
+		cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if loc := post(t, cl, srv.URL, "/login", url.Values{"username": {"u" + role}, "password": {pw}}); loc != "/" {
+			t.Fatalf("%s signed in to %q", role, loc)
+		}
+		resp, err := cl.Get(srv.URL + connectPath + "?" + q.Encode())
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("the page for %s: %d, want 403", role, resp.StatusCode)
+		}
+		if loc := post(t, cl, srv.URL, connectPath, url.Values{"req": {"x"}, "decision": {"allow"}}); loc != "" {
+			t.Errorf("%s was sent somewhere by the decision: %q", role, loc)
+		}
+	}
+	// signed out: the sign-in, and it comes back to this page
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := cl.Get(srv.URL + connectPath + "?" + q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	if resp.StatusCode != http.StatusSeeOther || !strings.HasPrefix(loc, "/login?next=") {
+		t.Fatalf("signed out: %d %q", resp.StatusCode, loc)
+	}
+	if next, _ := url.QueryUnescape(strings.TrimPrefix(loc, "/login?next=")); !strings.HasPrefix(next, connectPath) {
+		t.Errorf("the sign-in does not come back to the page: %q", next)
+	}
+}

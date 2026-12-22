@@ -30,6 +30,11 @@ if [ -f /etc/emailzit/appliance ] && [ -d /usr/share/emailzit/appliance ]; then
     install -m 0440 "$a/sudoers-emailzit-setup" /etc/sudoers.d/emailzit-setup
     if [ -d /etc/ssh/sshd_config.d ]; then
         install -m 0644 "$a/sshd-emailzit.conf" /etc/ssh/sshd_config.d/50-emailzit.conf
+        # Only reload a configuration that is sound: a broken sshd that
+        # cannot start would lock the owner out of the machine.
+        if command -v sshd >/dev/null 2>&1 && sshd -t 2>/dev/null; then
+            systemctl --no-block reload ssh >/dev/null 2>&1 || true
+        fi
     fi
     if command -v systemctl >/dev/null 2>&1; then
         systemctl daemon-reload >/dev/null 2>&1 || true

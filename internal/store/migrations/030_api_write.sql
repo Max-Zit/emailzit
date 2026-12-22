@@ -17,8 +17,11 @@ ALTER TABLE approvals ADD COLUMN api_token_id uuid REFERENCES api_tokens(id) ON 
 -- What the call asked for, in words, so the approving administrator sees
 -- it without the sealed form; and the action's object.
 ALTER TABLE approvals ADD COLUMN target text NOT NULL DEFAULT '';
-ALTER TABLE approvals ADD CONSTRAINT approvals_requester
-    CHECK (requested_by IS NOT NULL OR api_token_id IS NOT NULL);
+-- No constraint that one of the two requesters must be there: revoking a
+-- token sets api_token_id to NULL (that is what an administrator does when
+-- something is wrong), and a check would then refuse the revocation. The
+-- code always sets one of the two; a request whose token is gone simply
+-- shows no requester.
 CREATE INDEX approvals_api_token ON approvals (api_token_id) WHERE api_token_id IS NOT NULL;
 
 -- The audit log gains the customer an entry belongs to, so a console can

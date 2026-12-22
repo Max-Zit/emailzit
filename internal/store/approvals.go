@@ -143,3 +143,15 @@ func (s *Store) ActiveAdmins(ctx context.Context) (int, error) {
 	err := s.db.QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'admin' AND NOT disabled`).Scan(&n)
 	return n, err
 }
+
+// ReopenApproval puts an approved request back to waiting because running
+// it failed. The decision did not take effect, so the log must not say it
+// did: an administrator sees the request again and a console polling
+// GET /api/v1/approvals/{id} keeps reading "pending" instead of
+// "approved" for a change that never happened. The time of the request is
+// untouched, so the 24 hours still run from when it was made.
+func (s *Store) ReopenApproval(ctx context.Context, id int64) error {
+	_, err := s.db.Exec(ctx, `UPDATE approvals SET status='pending', decided_by=NULL, decided_at=NULL
+		WHERE id=$1 AND status='approved'`, id)
+	return err
+}

@@ -30,8 +30,11 @@ import (
 // setPasswordPath is the page's address; the mail carries it with ?t=.
 const setPasswordPath = "/mail/set-password"
 
-// setPasswordTriesPerHour is how often one address may try a link.
-const setPasswordTriesPerHour = 20
+// setPasswordTriesPerMinute is how often one address may try a link. The
+// limit of apiRate counts over one minute, so this is per minute: enough
+// for a person who mistypes a password, far too little to hunt for a
+// token of 32 random characters.
+const setPasswordTriesPerMinute = 20
 
 type setPasswordData struct {
 	Token   string
@@ -77,7 +80,7 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 		refuse()
 		return
 	}
-	if !s.apiRate.allowN("setpw:"+ip, s.now(), setPasswordTriesPerHour) {
+	if !s.apiRate.allowN("setpw:"+ip, s.now(), setPasswordTriesPerMinute) {
 		w.Header().Set("Retry-After", "60")
 		page(http.StatusTooManyRequests, &setPasswordData{}, translate(lang, "Too many attempts. Try again in a minute."))
 		return

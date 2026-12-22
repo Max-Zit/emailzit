@@ -168,7 +168,7 @@ func TestAPIApprovalFlow(t *testing.T) {
 		t.Fatalf("enable with approval: %d %v", code, body)
 	}
 	id, _ := body["approval_id"].(float64)
-	if id == 0 || body["status"] != "waiting" {
+	if id == 0 || body["status"] != "pending" {
 		t.Fatalf("the answer has no approval: %v", body)
 	}
 	var disabled bool
@@ -511,4 +511,39 @@ func apiErrField(body map[string]any) string {
 	e, _ := body["error"].(map[string]any)
 	f, _ := e["field"].(string)
 	return f
+}
+
+// TestRevokeTokenWithPendingApproval: revoking a token must always work -
+// that is exactly what an administrator does when something is wrong. A
+// request the token left waiting must not stand in the way.
+func TestRevokeTokenWithPendingApproval(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	h := s.Handler()
+	_, _, m, _ := writeFixture(t, s, st)
+	tok, rec, err := st.CreateAPITokenFull(ctx, store.NewAPIToken{Name: "waiting", By: "admin",
+		Scopes: []string{store.ScopeMailboxesOffboard}, Approvals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body := call(t, h, "POST", "/api/v1/mailboxes/"+m.ID+"/disable", tok, `{}`, key("w1")...); code != http.StatusAccepted {
+		t.Fatalf("the write did not wait: %d %v", code, body)
+	}
+	if err := st.DeleteAPIToken(ctx, rec.ID); err != nil {
+		t.Fatalf("revoking a token with a waiting request: %v", err)
+	}
+	// what the revoked token left waiting is refused with it: an
+	// administrator must not be able to run a change a compromised token
+	// asked for
+	var status string
+	if err := st.Pool().QueryRow(ctx, `SELECT status FROM approvals ORDER BY id DESC LIMIT 1`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "rejected" {
+		t.Errorf("the waiting request of a revoked token is %q", status)
+	}
+	// and the token really stops working
+	if code, _ := call(t, h, "POST", "/api/v1/mailboxes/"+m.ID+"/disable", tok, `{}`, key("w2")...); code != http.StatusUnauthorized {
+		t.Errorf("the revoked token still works: %d", code)
+	}
 }

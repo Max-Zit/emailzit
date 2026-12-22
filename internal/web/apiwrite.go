@@ -113,6 +113,13 @@ func (s *Server) apiMailboxOf(w http.ResponseWriter, r *http.Request) *store.Mai
 		s.apiInternal(w, r, err)
 		return nil
 	}
+	// A link that serves only its own customers is told nothing about the
+	// others: their mailboxes answer as if they did not exist, exactly as
+	// their customers and domains do (E13).
+	if !s.apiServes(r, m.CustomerID) {
+		apiError(w, http.StatusNotFound, "not_found", "no such mailbox", "")
+		return nil
+	}
 	return m
 }
 
@@ -162,9 +169,10 @@ func (s *Server) apiStoreApproval(w http.ResponseWriter, r *http.Request, key, a
 	s.apiAudit(r, "approval.request", fmt.Sprintf("approval:%d", a.ID), "%s %s (waiting for an administrator)", action, target)
 	s.apiWriteAnswer(w, r, key, http.StatusAccepted, map[string]any{
 		"approval_id": a.ID,
-		"status":      "waiting",
-		"expires_at":  a.RequestedAt.Add(store.ApprovalTimeout).UTC(),
-		"message":     "an administrator of this EmailZit has to approve the change",
+		// the same word GET /api/v1/approvals/{id} answers
+		"status":     "pending",
+		"expires_at": a.RequestedAt.Add(store.ApprovalTimeout).UTC(),
+		"message":    "an administrator of this EmailZit has to approve the change",
 	})
 }
 
@@ -266,7 +274,9 @@ func (s *Server) apiSetMailboxDisabled(w http.ResponseWriter, r *http.Request, d
 	if disabled {
 		s.noticeManyDisabled(r, m)
 	}
-	m, _ = s.store.MailboxByID(r.Context(), store.Staff, m.ID)
+	if fresh, err := s.store.MailboxByID(r.Context(), store.Staff, m.ID); err == nil {
+		m = fresh
+	}
 	s.apiWriteAnswer(w, r, key, http.StatusOK, s.apiMailboxState(r.Context(), m))
 }
 

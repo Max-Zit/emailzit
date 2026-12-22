@@ -139,6 +139,12 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	// run by its own runner with the stored body.
 	if a.APITokenID != "" {
 		if err := s.runAPIApproval(r.Context(), a); err != nil {
+			// The change did not happen, so the request goes back to
+			// waiting: neither this page nor the console that asked may
+			// be told that something was done.
+			if rerr := s.store.ReopenApproval(r.Context(), a.ID); rerr != nil {
+				s.log.Error("the approval could not be put back to waiting", "approval", a.ID, "err", rerr)
+			}
 			s.audit(r, "approval.failed", target, "%s %s could not be run: %s", a.Action, a.Target, err.Error())
 			s.redirectErr(w, r, "/approvals", "The approved change could not be run.")
 			return

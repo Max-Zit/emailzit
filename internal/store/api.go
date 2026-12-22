@@ -209,7 +209,30 @@ func (s *Store) APITokenBySecret(ctx context.Context, tok, ip string) (*APIToken
 
 // DeleteAPIToken revokes a token.
 func (s *Store) DeleteAPIToken(ctx context.Context, id string) error {
-	return s.execScoped(ctx, `DELETE FROM api_tokens WHERE id=$1 AND $2 = ''`, id, "")
+	if !ValidID(id) {
+		return ErrNotFound
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// Whatever this token left waiting for an administrator is refused with
+	// it. Revoking a token is what one does when it is in the wrong hands,
+	// so no change it asked for may still be run afterwards - least of all
+	// by an administrator who does not know the token is gone.
+	if _, err := tx.Exec(ctx, `UPDATE approvals SET status='rejected', decided_at=now()
+		WHERE api_token_id=$1 AND status='pending'`, id); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM api_tokens WHERE id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
 }
 
 // IdempotentAnswer returns a stored answer of a create call.

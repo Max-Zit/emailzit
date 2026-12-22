@@ -10,7 +10,7 @@
 </ul>
 <h2>安装</h2>
 <ul>
-  <li><b>虚拟设备</b> — 现成的虚拟机（适用于 VMware ESXi 和 Workstation 的 OVA、适用于 Proxmox VE 和 KVM 的 qcow2、适用于第 1 代 Hyper-V 的 VHDX），或用于新虚拟机或物理服务器的安装 ISO（会清除第一块磁盘）。请为其分配至少 2 个 CPU、2 GB 内存和一块用于邮件的磁盘（扩大虚拟磁盘后，根文件系统会自动扩展）。首次启动后，屏幕上会显示面板地址和设置令牌；在屏幕上以 <code>ezadmin</code> 身份登录（初始密码为 <code>emailzit</code>，必须修改）即可打开设置菜单：网络（邮件服务器请使用固定地址）、服务器名称、时区、面板地址和设置令牌、员工账户的密码、服务状态、重启。</li>
+  <li><b>虚拟设备</b> — 现成的虚拟机（适用于 VMware ESXi 和 Workstation 的 OVA、适用于 Proxmox VE 和 KVM 的 qcow2、适用于第 1 代 Hyper-V 的 VHDX），或用于新虚拟机或物理服务器的安装 ISO（会清除第一块磁盘）。请为其分配至少 2 个 CPU、2 GB 内存和一块用于邮件的磁盘（扩大虚拟磁盘后，根文件系统会自动扩展）。首次启动后，屏幕上会显示面板地址和设置令牌；在屏幕上以 <code>ezadmin</code> 身份登录（初始密码显示在该画面上，必须修改；此后 SSH 才会接受此账户的密码）即可打开设置菜单：网络（邮件服务器请使用固定地址）、服务器名称、时区、面板地址和设置令牌、员工账户的密码、服务状态、重启。</li>
   <li><b>Debian 13 软件包</b> — 使用发行版中的 <code>sudo sh install.sh</code>，或通过 <code>apt install</code> 安装 <code>.deb</code>：它会从 Debian 安装 Postfix、Dovecot、Rspamd、Valkey 和 PostgreSQL，并完成全部设置。</li>
   <li>端口：25（来自其他服务器的邮件）、465 和 587（邮件程序发信）、993（IMAP）、995（POP3）、8444（面板和网页邮箱），以及用于邮件程序自动配置的 443 和 80（Thunderbird 的 autoconfig、Outlook 的 Autodiscover、MTA-STS 策略；其他所有请求都会转到网页邮箱）。只有在未安装 Web 服务器且未关联 HostZit 时，EmailZit 才使用 443 和 80；否则由 HostZit 的 Web 服务器响应这些名称（<code>--public-web off</code> 可将其关闭）。服务器需要一个与其邮件主机名一致的反向 DNS（PTR）名称，并且出站端口 25 必须开放。</li>
 </ul>

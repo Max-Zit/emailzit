@@ -229,6 +229,9 @@ func (s *Server) spaceLeft() error {
 	if err := unix.Statfs(s.VMail, &st); err != nil {
 		return nil
 	}
+	if st.Bsize <= 0 {
+		return nil // a file system that reports no block size says nothing useful
+	}
 	free := st.Bavail * uint64(st.Bsize)
 	if free >= SpaceReserve {
 		return nil

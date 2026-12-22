@@ -28,7 +28,7 @@ import (
 )
 
 // setPasswordPath is the page's address; the mail carries it with ?t=.
-const setPasswordPath = "/mail/set-password"
+const setPasswordPath = "/mail/set-password" // #nosec G101 -- a URL path, not a password
 
 // setPasswordTriesPerMinute is how often one address may try a link. The
 // limit of apiRate counts over one minute, so this is per minute: enough

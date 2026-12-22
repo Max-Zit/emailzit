@@ -74,9 +74,16 @@ type connectData struct {
 	Name       string
 	Origin     string
 	Access     string
-	// Known is the address this console already has for that console;
-	// empty means the administrator has to type it.
+	// Known is the HOST of a console this panel is already connected
+	// with, shown in the address field; empty means the administrator has
+	// to type it. Never an IP address: what is typed is compared with the
+	// host of the redirect address, and the IP the exchange has to come
+	// from is a different thing (KnownIP).
 	Known string
+	// KnownIP is the address the existing connection last exchanged from,
+	// so a code that leaks is of no use anywhere else. Empty for a console
+	// this panel does not know yet: the first exchange is what sets it.
+	KnownIP string
 	// HasEnable says the connection that exists now carries the extra
 	// right, so it is not lost by accident; Code2FA asks for the second
 	// factor instead of the password.
@@ -204,7 +211,8 @@ func (s *Server) handleConnectPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) connectPageData(r *http.Request, req *store.ConnectRequest, clientName string) *connectData {
 	d := &connectData{Req: req.ID, ClientName: clientName, Name: req.Name, Origin: req.Origin, Access: req.Access}
 	if c, err := s.store.ConnectClientByOrigin(r.Context(), req.Origin); err == nil {
-		d.Known, d.HasEnable = c.Address, c.ExtraEnable
+		d.Known = strings.TrimPrefix(c.Origin, "https://")
+		d.KnownIP, d.HasEnable = c.Address, c.ExtraEnable
 	}
 	if n, err := s.store.ActiveAdmins(r.Context()); err == nil {
 		d.TwoAdmins = n >= 2
@@ -240,11 +248,16 @@ func (s *Server) handleConnectDecide(w http.ResponseWriter, r *http.Request) {
 		d.Err = msg
 		s.renderConnect(w, r, status, d, req.Origin)
 	}
+	// What the administrator types is a HOST, and it is compared with the
+	// host of the address the console wants to be sent back to. The
+	// address a code is tied to is the IP of a connection that already
+	// exists (KnownIP) - for a first connection there is none, and the
+	// exchange itself sets it.
 	addr := strings.TrimSpace(r.FormValue("address"))
 	if addr == "" {
 		addr = d.Known
 	}
-	addr = strings.TrimPrefix(addr, "https://")
+	addr = strings.TrimPrefix(strings.TrimSuffix(addr, "/"), "https://")
 	if r.FormValue("decision") != "allow" {
 		// Cancel goes back only to an address we know; otherwise it stays
 		// here, so a stranger's link learns nothing from a refusal either.
@@ -280,7 +293,7 @@ func (s *Server) handleConnectDecide(w http.ResponseWriter, r *http.Request) {
 	extra := d.TwoAdmins && r.FormValue("extra_enable") == "1"
 	code, err := s.store.CreateConnectCode(r.Context(), store.ConnectCode{
 		Client: req.Client, Name: req.Name, Origin: req.Origin, RedirectURI: req.RedirectURI,
-		Challenge: req.Challenge, Access: access, Address: addr, ApproverID: u.ID, ExtraEnable: extra,
+		Challenge: req.Challenge, Access: access, Address: d.KnownIP, ApproverID: u.ID, ExtraEnable: extra,
 	})
 	if err != nil {
 		s.serverError(w, r, err)
@@ -388,8 +401,9 @@ func (s *Server) apiConnectToken(w http.ResponseWriter, r *http.Request) {
 		refuse()
 		return
 	}
-	// The exchange has to come from the address the administrator
-	// approved: a code that leaked is of no use from anywhere else.
+	// A connection that already exists has an address: the exchange has to
+	// come from it again, so a code that leaks is of no use anywhere else.
+	// A first connection has none - the address below is what it gets.
 	if c.Address != "" && c.Address != ip {
 		s.auditAs(r, "connect", "connect.refused", "connect:"+c.Origin, "the exchange came from %s, not from %s", ip, c.Address)
 		refuse()

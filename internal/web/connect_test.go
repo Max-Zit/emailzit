@@ -5,9 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -353,4 +356,108 @@ func TestConnectRequestBelongsToItsAdmin(t *testing.T) {
 	if n > store.ConnectRequestsPerAdmin {
 		t.Errorf("%d requests wait for one administrator, at most %d allowed", n, store.ConnectRequestsPerAdmin)
 	}
+}
+
+// TestConnectFirstConnectionThroughThePage walks the whole first
+// connection the way a browser does: the console's link, the Allow page,
+// the host the administrator types, and the exchange the console makes
+// from an address nobody has seen before.
+//
+// It exists because every other test here made the code with
+// CreateConnectCode and handed it an address of "127.0.0.1", which is
+// both a usable host string and the caller's IP in a test - so the page
+// could write a HOST into the field the exchange compares with an IP and
+// nothing noticed. On a real server that made every first connection fail
+// (found in the lab on 2026-12-22).
+func TestConnectFirstConnectionThroughThePage(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	s.DevNo2FA = true // the test signs in with the password only
+	const pw = "correct horse battery staple"
+	if _, err := st.CreateUser(ctx, store.NewUser{Username: "conn", Password: pw, Role: store.RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if loc := post(t, cl, srv.URL, "/login", url.Values{"username": {"conn"}, "password": {pw}}); loc != "/" {
+		t.Fatalf("the sign-in went to %q", loc)
+	}
+	redirect := "https://fullzit.example.com/connect/callback"
+	q := connectQuery(redirect)
+	q.Set("b", "1")
+	resp, err := cl.Get(srv.URL + connectPath + "?" + q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the Allow page: %d", resp.StatusCode)
+	}
+	m := regexp.MustCompile(`name="req" value="([^"]+)"`).FindStringSubmatch(string(body))
+	if m == nil {
+		t.Fatal("the Allow page carries no request id")
+	}
+	// The address field is EMPTY for a console nobody knows: the whole
+	// point is that the administrator types it.
+	if regexp.MustCompile(`name="address" value="[^"]+"`).MatchString(string(body)) {
+		t.Error("the address of a console nobody knows is offered for approval")
+	}
+	// The administrator types the host, as a person would.
+	loc := post(t, cl, srv.URL, connectPath, url.Values{"req": {m[1]}, "decision": {"allow"},
+		"address": {"fullzit.example.com"}, "password": {pw}})
+	if !strings.HasPrefix(loc, redirect+"?") {
+		t.Fatalf("Allow went to %q, want the console's callback", loc)
+	}
+	u, err := url.Parse(loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := u.Query().Get("code")
+	if code == "" {
+		t.Fatal("no code came back")
+	}
+	// The console exchanges it from its own address, which this panel has
+	// never seen (a private one: the panel only answers private networks):
+	// a first connection is tied to no address yet.
+	r := httptest.NewRequest("POST", "/api/v1/connect/token", strings.NewReader(
+		`{"code":"`+code+`","code_verifier":"`+connectVerifier+`","redirect_uri":"`+redirect+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.RemoteAddr = "192.168.50.9:5555"
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("the exchange of a first connection: %d, want 200 (%s)", w.Code, w.Body.String())
+	}
+	// From now on the connection has an address, and a code of it is of
+	// no use from anywhere else.
+	c, err := st.ConnectClientByOrigin(ctx, "https://fullzit.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Address != "192.168.50.9" {
+		t.Errorf("the connection is tied to %q, want the address it exchanged from", c.Address)
+	}
+}
+
+// TestConnectCancelNeedsNothingTyped: Cancel must not be held back by the
+// fields of the form. The address and the code carry `required`, so
+// without formnovalidate the browser refuses to send a cancel until an
+// address is typed - the safe answer to a stranger's link would be the
+// harder one (seen in Chrome on 2026-12-22).
+func TestConnectCancelNeedsNothingTyped(t *testing.T) {
+	if !strings.Contains(connectTemplate(t), `value="cancel" formnovalidate`) {
+		t.Error("the Cancel button does not skip the checks of the form")
+	}
+}
+
+func connectTemplate(t *testing.T) string {
+	t.Helper()
+	b, err := templateFS.ReadFile("templates/connect.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

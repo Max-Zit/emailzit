@@ -387,10 +387,11 @@ func (s *Session) Move(folder string, uids []uint32, dest string) error {
 	}
 	set := new(imap.SeqSet)
 	set.AddNum(uids...)
-	if err := s.c.UidCopy(set, dest); err != nil {
-		return err
-	}
-	return s.expunge(set)
+	// UidMove uses the MOVE extension when the server has it (our Dovecot
+	// does) and falls back to copy + \Deleted + EXPUNGE when it does not.
+	// It never touches a message the user did not pick, unlike a plain
+	// EXPUNGE of the whole folder.
+	return s.c.UidMove(set, dest)
 }
 
 // Delete removes messages for good (in the Trash).
@@ -406,8 +407,21 @@ func (s *Session) Delete(folder string, uids []uint32) error {
 	return s.expunge(set)
 }
 
+// expunge removes exactly the messages of set. A plain EXPUNGE removes
+// EVERY message of the folder that carries \Deleted — including ones
+// another mail program flagged without expunging, and imported messages
+// that came with the flag. UID EXPUNGE (RFC 4315, UIDPLUS) removes only
+// what was asked for; our Dovecot has it. Without UIDPLUS there is nothing
+// better than the old behaviour, and the user is not told half a story:
+// the messages they picked do go.
 func (s *Session) expunge(set *imap.SeqSet) error {
 	if err := s.c.UidStore(set, imap.FormatFlagsOp(imap.AddFlags, true), []interface{}{imap.DeletedFlag}, nil); err != nil {
+		return err
+	}
+	if ok, err := s.c.Support("UIDPLUS"); err == nil && ok {
+		// go-imap 1.2.1 has no UID EXPUNGE of its own; it is UID with
+		// EXPUNGE and the set as its arguments.
+		_, err := s.c.Execute(&imap.Command{Name: "UID", Arguments: []interface{}{imap.RawString("EXPUNGE"), set}}, nil)
 		return err
 	}
 	return s.c.Expunge(nil)

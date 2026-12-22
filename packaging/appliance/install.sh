@@ -11,6 +11,8 @@ install -m 0755 emailzit-firstboot /usr/local/sbin/emailzit-firstboot
 install -m 0644 emailzit-firstboot.service /etc/systemd/system/emailzit-firstboot.service
 install -m 0755 emailzit-appliance-boot /usr/local/sbin/emailzit-appliance-boot
 install -m 0644 emailzit-appliance-boot.service /etc/systemd/system/emailzit-appliance-boot.service
+install -m 0644 emailzit-admin-password.service /etc/systemd/system/emailzit-admin-password.service
+install -m 0644 emailzit-admin-password.path /etc/systemd/system/emailzit-admin-password.path
 install -m 0755 emailzit-setup /usr/local/sbin/emailzit-setup
 install -m 0644 emailzit-menu.sh /etc/profile.d/emailzit-menu.sh
 install -m 0440 sudoers-emailzit-setup /etc/sudoers.d/emailzit-setup
@@ -21,6 +23,7 @@ install -m 0644 icmp-timestamp.nft /usr/local/share/emailzit/icmp-timestamp.nft
 install -m 0644 emailzit-icmp.service /etc/systemd/system/emailzit-icmp.service
 systemctl enable emailzit-icmp.service
 systemctl enable emailzit-firstboot.service emailzit-appliance-boot.service
+systemctl enable emailzit-admin-password.service emailzit-admin-password.path
 # Postfix and Dovecot stay off until EmailZit has written their
 # configuration at the first start.
 systemctl disable postfix dovecot rspamd unbound >/dev/null 2>&1 || true
@@ -31,7 +34,12 @@ printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgr
 mkdir -p /usr/share/doc/emailzit
 install -m 0644 SOURCE-CODE.txt /usr/share/doc/emailzit/SOURCE-CODE.txt
 dpkg-query -W -f '${Package} ${Version}\n' > /usr/share/doc/emailzit/debian-packages.txt
-# The administrator chooses its own password at the first sign-in.
+# The administrator chooses its own password at the first sign-in. The
+# password the installer set is locked right away, so the one printed in
+# every guide never works: the first start writes a random password of its
+# own for this machine (emailzit-admin-password.service) and shows it on
+# the local screen only.
+passwd -l ezadmin >/dev/null 2>&1 || true
 chage -d 0 ezadmin
 usermod -aG sudo ezadmin
 # systemd-networkd with DHCP on whatever adapter the machine has, and DNS

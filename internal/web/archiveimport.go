@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,19 +229,51 @@ func (s *Server) runArchiveImport(ctx context.Context, c *store.Customer, name, 
 			}
 		}
 	}
-	for _, a := range plan.Aliases {
-		local, dom, _ := strings.Cut(a.Address, "@")
-		d := doms[dom]
-		if d == nil {
-			continue
-		}
-		if _, err := s.store.CreateAlias(ctx, store.Staff, d.ID, local, a.Destinations, a.SendAs); err != nil {
-			if !errors.Is(err, store.ErrConflict) {
-				note("forwarder %s not created: %s", a.Address, mailErr(err))
+	// The forwarders are made in passes: a forwarder may point at another
+	// forwarder of the same archive, and a destination that does not exist
+	// yet is refused. A pass that creates nothing ends the round, so a
+	// forwarder pointing at something that will never exist is reported
+	// once instead of being retried for ever.
+	left := plan.Aliases
+	for len(left) > 0 {
+		var again []mailimport.Alias
+		var lastErr []error
+		for _, a := range left {
+			local, dom, _ := strings.Cut(a.Address, "@")
+			d := doms[dom]
+			if d == nil {
+				continue
 			}
-			continue
+			dest := a.Destinations
+			// A forwarder on an address that is also a mailbox replaces the
+			// mailbox's own row in mta_aliases (by design), so after the
+			// import the mail would only be forwarded and nothing would be
+			// delivered. The mailbox itself becomes one of the destinations
+			// — the same "keep a copy" shape the panel uses.
+			if box, err := s.store.MailboxByAddress(ctx, a.Address); err == nil && box.CustomerID == c.ID {
+				if !slices.Contains(dest, a.Address) {
+					dest = append(append([]string{}, dest...), a.Address)
+					note("forwarder %s is also a mailbox: a copy stays in the mailbox", a.Address)
+				}
+			}
+			_, err := s.store.CreateAlias(ctx, store.Staff, d.ID, local, dest, a.SendAs)
+			switch {
+			case err == nil:
+				rep.Aliases++
+			case errors.Is(err, store.ErrConflict):
+				// it exists already
+			default:
+				again = append(again, a)
+				lastErr = append(lastErr, err)
+			}
 		}
-		rep.Aliases++
+		if len(again) == len(left) {
+			for i, a := range again {
+				note("forwarder %s not created: %s", a.Address, mailErr(lastErr[i]))
+			}
+			break
+		}
+		left = again
 	}
 	if sieve.ValidSpamLevel(plan.SpamLevel, false) {
 		_ = s.store.SetCustomerSpamLevel(ctx, c.ID, plan.SpamLevel)

@@ -22,6 +22,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -114,7 +115,8 @@ func (s *Server) backupCustomerMail(ctx context.Context, b BackupSettings, pass 
 	if err != nil {
 		return 0, err
 	}
-	f, err := os.Open(filepath.Join(s.exportDir(c.ID), res.File)) // #nosec G304 -- our own folder, name from the helper
+	local := filepath.Join(s.exportDir(c.ID), res.File)
+	f, err := os.Open(local) // #nosec G304 -- our own folder, name from the helper
 	if err != nil {
 		return 0, err
 	}
@@ -135,6 +137,15 @@ func (s *Server) backupCustomerMail(ctx context.Context, b BackupSettings, pass 
 	name := mailBackupName(c.ID, s.now())
 	if err := backup.UploadSFTP(ctx, sftp, name, mailBackupPrefix+c.ID+"-", max(b.Mail.Keep, 1), pr); err != nil {
 		return 0, err
+	}
+	// The copy on the target is sealed; the one here is the mail of every
+	// mailbox of the customer in plain text, readable by the panel user,
+	// and nobody asked for it — the nightly run made it only to upload it.
+	// It goes as soon as the upload succeeded. The export a person asks
+	// for on the customer page stays where it is.
+	_ = f.Close()
+	if err := os.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.log.Warn("the nightly mail export could not be removed after the upload", "customer", c.ID, "err", err)
 	}
 	return res.Size, nil
 }

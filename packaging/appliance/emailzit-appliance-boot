@@ -3,8 +3,58 @@
 #  - grows the root file system when the VM disk was enlarged,
 #  - writes the text of the login screen (/etc/issue).
 # "emailzit-appliance-boot issue" only rewrites the screen text.
+# "emailzit-appliance-boot admin" (emailzit-admin-password.service, before
+# SSH starts) gives the administrator its own first password.
 
 log() { echo "emailzit-appliance-boot: $*"; }
+
+# ensure_admin gives the appliance administrator (ezadmin) a random first
+# password of its own on each copy, until the administrator sets one. No
+# two appliances share a password, and it is shown only on the local screen
+# (/etc/issue, which only root may read and which the login prompt shows).
+# While the first password is still in use, SSH does not accept a password
+# for the account, so nobody on the network can sign in first and choose it.
+ensure_admin() {
+    exec 9>/run/emailzit-admin.lock
+    flock 9
+    reload=""
+    u=ezadmin
+    if id "$u" >/dev/null 2>&1; then
+        # field 3 of /etc/shadow is the day the password was last changed;
+        # 0 means "must be changed", which is what the installation sets
+        last=$(getent shadow "$u" | cut -d: -f3)
+        pw=/root/.emailzit-$u-first-password
+        drop=/etc/ssh/sshd_config.d/40-emailzit-$u.conf
+        if [ "$last" = "0" ]; then
+            if [ ! -s "$pw" ]; then
+                p=$(head -c 512 /dev/urandom | tr -dc 'A-HJ-NP-Za-km-z2-9' | head -c 12)
+                if [ "${#p}" -eq 12 ]; then
+                    (umask 077 && printf '%s\n' "$p" >"$pw")
+                    printf '%s:%s\n' "$u" "$p" | chpasswd
+                    chage -d 0 "$u"
+                    log "new first password for $u (shown on the local screen)"
+                else
+                    log "could not make a first password for $u; leaving the account as it is"
+                fi
+            fi
+            if [ -d /etc/ssh/sshd_config.d ] && [ ! -f "$drop" ]; then
+                printf '# Written by EmailZit: no SSH password until %s has chosen its own.\nMatch User %s\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n' "$u" "$u" >"$drop"
+                reload=1
+            fi
+        else
+            rm -f "$pw"
+            if [ -f "$drop" ]; then
+                rm -f "$drop"
+                reload=1
+                log "$u chose its own password: SSH accepts it now"
+            fi
+        fi
+    fi
+    if [ -n "$reload" ] && sshd -t 2>/dev/null; then
+        systemctl --no-block reload ssh 2>/dev/null || true
+    fi
+    flock -u 9
+}
 
 # grow_root extends the partition of the root file system (and the extended
 # partition around it on MBR disks), the LVM volume group and the root
@@ -59,6 +109,12 @@ write_issue() {
     else
         setup="Sign in with your EmailZit account."
     fi
+    if [ -s /root/.emailzit-ezadmin-first-password ]; then
+        first="first password: $(cat /root/.emailzit-ezadmin-first-password),
+                 must be changed; SSH only after that"
+    else
+        first="your own password"
+    fi
     # \4 is the current IPv4 address, filled in by the login prompt.
     cat > /etc/issue <<ISSUE
 EmailZit mail server appliance - \n
@@ -66,16 +122,24 @@ EmailZit mail server appliance - \n
   Panel:         https://\4:8444
   $setup
 
-  Setup menu:    sign in here as ezadmin (first password: emailzit,
-                 must be changed) - network, server name, time zone.
+  Setup menu:    sign in here as ezadmin ($first)
+                 - network, server name, time zone.
 
 ISSUE
+    # The first password is for the local screen only (the login prompt
+    # reads this file as root).
+    chmod 0600 /etc/issue
 }
 
 case "${1:-}" in
 issue) write_issue ;;
+admin)
+    ensure_admin
+    write_issue
+    ;;
 *)
     grow_root || log "could not grow the root file system"
+    ensure_admin
     write_issue
     ;;
 esac

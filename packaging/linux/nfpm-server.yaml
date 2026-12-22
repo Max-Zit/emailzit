@@ -76,6 +76,42 @@ contents:
     dst: /usr/share/emailzit/setup.sh
     file_info:
       mode: 0755
+  # The appliance's own scripts travel with the package as well, so an
+  # appliance that is already running gets them with an update (the
+  # postinstall puts them in place only on an appliance). Before this they
+  # came from the ISO alone and never changed again.
+  - src: ./packaging/appliance/emailzit-appliance-boot
+    dst: /usr/share/emailzit/appliance/emailzit-appliance-boot
+    file_info:
+      mode: 0755
+  - src: ./packaging/appliance/emailzit-appliance-boot.service
+    dst: /usr/share/emailzit/appliance/emailzit-appliance-boot.service
+    file_info:
+      mode: 0644
+  - src: ./packaging/appliance/emailzit-admin-password.service
+    dst: /usr/share/emailzit/appliance/emailzit-admin-password.service
+    file_info:
+      mode: 0644
+  - src: ./packaging/appliance/emailzit-admin-password.path
+    dst: /usr/share/emailzit/appliance/emailzit-admin-password.path
+    file_info:
+      mode: 0644
+  - src: ./packaging/appliance/emailzit-setup
+    dst: /usr/share/emailzit/appliance/emailzit-setup
+    file_info:
+      mode: 0755
+  - src: ./packaging/appliance/emailzit-menu.sh
+    dst: /usr/share/emailzit/appliance/emailzit-menu.sh
+    file_info:
+      mode: 0644
+  - src: ./packaging/appliance/sudoers-emailzit-setup
+    dst: /usr/share/emailzit/appliance/sudoers-emailzit-setup
+    file_info:
+      mode: 0440
+  - src: ./packaging/appliance/sshd-emailzit.conf
+    dst: /usr/share/emailzit/appliance/sshd-emailzit.conf
+    file_info:
+      mode: 0644
   - src: ./packaging/linux/server.env
     dst: /etc/emailzit/server.env
     type: config|noreplace

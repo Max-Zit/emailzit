@@ -156,15 +156,12 @@ func setPlanCount(ctx context.Context, tx pgx.Tx, customerID string, packageID i
 // transaction that creates or moves the mailbox; skip is a mailbox that
 // already uses the plan (moving it keeps its place).
 func mailboxPlan(ctx context.Context, tx pgx.Tx, customerID string, base *Package, want int64, skip string) (*Package, error) {
-	p := base
-	if want != 0 && want != base.ID {
-		var err error
-		if p, err = scanPackage(tx.QueryRow(ctx, `SELECT `+packageCols+` FROM packages p WHERE p.id=$1`, want)); err != nil {
-			return nil, errors.New("unknown plan")
-		}
+	p, err := planOf(ctx, tx, base, want)
+	if err != nil {
+		return nil, err
 	}
 	var paid, used int
-	err := tx.QueryRow(ctx, `SELECT COALESCE((SELECT mailboxes FROM customer_packages WHERE customer_id=$1 AND package_id=$2), 0),
+	err = tx.QueryRow(ctx, `SELECT COALESCE((SELECT mailboxes FROM customer_packages WHERE customer_id=$1 AND package_id=$2), 0),
 		(SELECT count(*) FROM mailboxes WHERE customer_id=$1 AND package_id=$2 AND ($3 = '' OR id::text <> $3))`,
 		customerID, p.ID, skip).Scan(&paid, &used)
 	if err != nil {
@@ -172,6 +169,23 @@ func mailboxPlan(ctx context.Context, tx pgx.Tx, customerID string, base *Packag
 	}
 	if used >= paid {
 		return nil, fmt.Errorf("%w: the customer has %d mailboxes of the plan %s", ErrLimit, paid, p.Name)
+	}
+	return p, nil
+}
+
+// planOf loads the plan a mailbox is to have, WITHOUT counting whether the
+// customer has a place left on it. Every change to a mailbox that is not a
+// change of plan goes through here: an overfull plan (more mailboxes than
+// were paid for) must not stand in the way of switching a mailbox off,
+// lifting a block or renaming it — those are the very things one needs when
+// an account is compromised or a bill is in dispute.
+func planOf(ctx context.Context, tx pgx.Tx, base *Package, want int64) (*Package, error) {
+	if want == 0 || want == base.ID {
+		return base, nil
+	}
+	p, err := scanPackage(tx.QueryRow(ctx, `SELECT `+packageCols+` FROM packages p WHERE p.id=$1`, want))
+	if err != nil {
+		return nil, errors.New("unknown plan")
 	}
 	return p, nil
 }

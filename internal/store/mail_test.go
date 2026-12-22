@@ -225,6 +225,13 @@ func TestMailViews(t *testing.T) {
 	if count(`SELECT count(*) FROM mta_aliases WHERE address='@a.test'`) != 1 || count(`SELECT count(*) FROM mta_aliases WHERE address='ana@a.test'`) != 1 {
 		t.Fatal("catch-all or identity alias missing")
 	}
+	// A catch-all must not swallow the DMARC report address: virtual
+	// aliases are resolved before the transport map, so without a row of
+	// its own the report lands in the catch-all mailbox and the domain's
+	// DMARC page stays empty.
+	if count(`SELECT count(*) FROM mta_aliases WHERE address='dmarc-reports@a.test' AND destinations='dmarc-reports@a.test'`) != 1 {
+		t.Fatal("the DMARC report address has no row of its own")
+	}
 	var uid int
 	var home string
 	must(t, db.QueryRow(ctx, `SELECT uid, home FROM mda_users WHERE username='ana@a.test'`).Scan(&uid, &home))
@@ -413,5 +420,54 @@ func TestListLimits(t *testing.T) {
 	}
 	if l, err := f.st.Mailboxes(ctx, Staff, MailboxFilter{CustomerID: f.b.ID, Limit: All}); err != nil || len(l) != 1101 {
 		t.Fatalf("mailboxes all: %d %v", len(l), err)
+	}
+}
+
+// Deleting a mailbox must leave no alias, no required alias and no
+// catch-all pointing at an address that is gone: Postfix would still
+// ACCEPT the mail (mta_aliases) and bounce it at delivery, which sends
+// backscatter to senders who never wrote it.
+func TestDeleteMailboxCleansAliases(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	sc := Scope{CustomerID: f.a.ID}
+	second, err := f.st.CreateMailbox(ctx, sc, NewMailbox{DomainID: f.da.ID, LocalPart: "nikola", Password: pw})
+	must(t, err)
+	// one alias only to ana, one to ana and nikola, and the catch-all
+	_, err = f.st.CreateAlias(ctx, sc, f.da.ID, "only", []string{"ana@a.test"}, false)
+	must(t, err)
+	_, err = f.st.CreateAlias(ctx, sc, f.da.ID, "both", []string{"ana@a.test", "nikola@a.test"}, false)
+	must(t, err)
+	must(t, f.st.SetCatchAll(ctx, Staff, f.da.ID, "ana@a.test"))
+	must(t, f.st.DeleteMailbox(ctx, sc, f.ana.ID))
+	count := func(q string, args ...any) int {
+		var n int
+		must(t, f.st.Pool().QueryRow(ctx, q, args...).Scan(&n))
+		return n
+	}
+	if n := count(`SELECT count(*) FROM mta_aliases WHERE destinations LIKE '%ana@a.test%'`); n != 0 {
+		t.Fatalf("%d aliases still deliver to the deleted mailbox", n)
+	}
+	if n := count(`SELECT count(*) FROM aliases WHERE address='only@a.test'`); n != 0 {
+		t.Fatal("an alias that lost its last destination stayed")
+	}
+	// postmaster@ and abuse@ are made with the domain and pointed at ana
+	for _, name := range []string{"postmaster", "abuse"} {
+		if n := count(`SELECT count(*) FROM aliases WHERE address=$1`, name+"@a.test"); n != 0 {
+			t.Fatalf("%s@a.test still points at the deleted mailbox", name)
+		}
+	}
+	if n := count(`SELECT count(*) FROM domains WHERE id=$1 AND catch_all=''`, f.da.ID); n != 1 {
+		t.Fatal("the catch-all still points at the deleted mailbox")
+	}
+	// the alias with two destinations keeps the other one
+	var dest []string
+	must(t, f.st.Pool().QueryRow(ctx, `SELECT destinations FROM aliases WHERE address='both@a.test'`).Scan(&dest))
+	if len(dest) != 1 || dest[0] != "nikola@a.test" {
+		t.Fatalf("both@a.test points to %v", dest)
+	}
+	// and the other mailbox is untouched
+	if _, err := f.st.MailboxByID(ctx, sc, second.ID); err != nil {
+		t.Fatalf("the other mailbox: %v", err)
 	}
 }

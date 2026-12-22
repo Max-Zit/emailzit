@@ -1063,7 +1063,16 @@ func (s *Store) UpdateMailbox(ctx context.Context, sc Scope, id string, u Mailbo
 	if u.PackageID == 0 {
 		u.PackageID = m.PackageID
 	}
-	p, err := mailboxPlan(ctx, tx, m.CustomerID, base, u.PackageID, m.ID)
+	// Only a CHANGE of plan asks whether the customer has a place left on it.
+	// An overfull plan must never block switching a mailbox off, lifting a
+	// block or renaming it: that is exactly what has to work when an account
+	// is compromised (the containment call of a central console uses this).
+	var p *Package
+	if u.PackageID != m.PackageID {
+		p, err = mailboxPlan(ctx, tx, m.CustomerID, base, u.PackageID, m.ID)
+	} else {
+		p, err = planOf(ctx, tx, base, u.PackageID)
+	}
 	if err != nil {
 		return err
 	}
@@ -1129,10 +1138,49 @@ func (s *Store) ResetMailboxTwoFactor(ctx context.Context, sc Scope, id string) 
 	return err
 }
 
-// DeleteMailbox removes a mailbox (the files are removed by the helper).
-// Aliases that pointed only to it are left for the customer to fix.
+// DeleteMailbox removes a mailbox (the files are removed by the helper) and
+// takes its address out of every alias and catch-all of the customer, in one
+// transaction.
 func (s *Store) DeleteMailbox(ctx context.Context, sc Scope, id string) error {
-	return s.execScoped(ctx, `DELETE FROM mailboxes WHERE id=$1 AND ($2 = '' OR customer_id::text = $2)`, id, sc.CustomerID)
+	m, err := s.MailboxByID(ctx, sc, id)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	// The address goes out of every alias that pointed at it. Without this
+	// Postfix still ACCEPTS mail for those aliases (mta_aliases) and bounces
+	// it at delivery — backscatter to senders who did not write it. It hits
+	// almost every deletion, because postmaster@ and abuse@ are made for
+	// every domain and point at a mailbox.
+	// An alias whose LAST destination this was goes first: the column may
+	// never be empty (a check constraint), and an alias that leads nowhere
+	// is of no use anyway.
+	if _, err := tx.Exec(ctx, `DELETE FROM aliases
+		WHERE customer_id=$1 AND $2 = ANY(destinations) AND cardinality(array_remove(destinations, $2)) = 0`,
+		m.CustomerID, m.Address); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE aliases SET destinations = array_remove(destinations, $2)
+		WHERE customer_id=$1 AND $2 = ANY(destinations)`, m.CustomerID, m.Address); err != nil {
+		return err
+	}
+	// A catch-all that pointed at this mailbox is cleared, so unknown
+	// addresses of the domain are refused again instead of bouncing.
+	if _, err := tx.Exec(ctx, `UPDATE domains SET catch_all='' WHERE customer_id=$1 AND catch_all=$2`, m.CustomerID, m.Address); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM mailboxes WHERE id=$1 AND ($2 = '' OR customer_id::text = $2)`, id, sc.CustomerID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return tx.Commit(ctx)
 }
 
 // ---- app passwords

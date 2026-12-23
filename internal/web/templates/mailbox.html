@@ -59,6 +59,11 @@
     <input type="password" name="password2" required minlength="12" autocomplete="new-password" placeholder="{{.T "Repeat the password"}}" aria-label="{{.T "Repeat the password"}}">
     <button class="secondary">{{.T "Set password"}}</button>
   </form>
+  <form method="post" action="/mailboxes/{{$m.ID}}/password-link" class="row mt">
+    <input type="email" name="send_link_to" required maxlength="320" autocomplete="off" placeholder="{{.T "Where to send the link"}}" aria-label="{{.T "Where to send the link"}}">
+    <button class="secondary">{{.T "Send a set-password link"}}</button>
+    <small class="muted">{{.T "The person sets the password themselves: the link works once, runs out in 72 hours and replaces any link sent before. Nobody has to tell a password to anybody."}}</small>
+  </form>
   {{if $m.TOTPEnabled}}<form method="post" action="/mailboxes/{{$m.ID}}/reset-2fa" class="mt" data-confirm="{{.T "Reset two-factor sign-in of this mailbox?"}}"><button class="danger">{{.T "Reset two-factor sign-in"}}</button> <small class="muted">{{.T "For a user who lost the phone and the recovery codes."}}</small></form>{{end}}
   {{end}}
 </section>

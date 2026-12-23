@@ -42,6 +42,7 @@ const (
 	apiActionMailboxEnable   = "api.mailbox.enable"
 	apiActionMailboxSignOut  = "api.mailbox.sign-out"
 	apiActionMailboxCreate   = "api.mailbox.create"
+	apiActionMailboxLink     = "api.mailbox.password-link"
 	apiActionMailboxForward  = "api.mailbox.forward"
 	apiActionMailboxReply    = "api.mailbox.auto-reply"
 	apiActionMailboxDelegate = "api.mailbox.delegate"
@@ -867,6 +868,21 @@ func (s *Server) registerAPIApprovals() {
 		_, err = s.delegateMailbox(ctx, m, str(in["to_mailbox"]), str(in["folder"]), str(in["rights"]))
 		return err
 	})
+	s.registerAPIApproval(apiActionMailboxLink, func(ctx context.Context, a *store.Approval, body []byte) error {
+		var in struct {
+			MailboxID  string `json:"mailbox_id"`
+			SendLinkTo string `json:"send_link_to"`
+		}
+		if err := json.Unmarshal(body, &in); err != nil {
+			return err
+		}
+		m, err := s.store.MailboxByID(ctx, store.Staff, in.MailboxID)
+		if err != nil {
+			return err
+		}
+		_, err = s.sendNewPasswordLink(ctx, m, in.SendLinkTo, "approval")
+		return err
+	})
 	s.registerAPIApproval(apiActionMailboxCreate, func(ctx context.Context, a *store.Approval, body []byte) error {
 		var in map[string]any
 		if err := json.Unmarshal(body, &in); err != nil {
@@ -927,4 +943,69 @@ func (s *Server) cutCustomerSessions(ctx context.Context, customerID string) {
 	for _, m := range boxes {
 		s.cutMailSessions(ctx, m.Address)
 	}
+}
+
+// apiMailboxPasswordLink sends a NEW one-time set-password link for a
+// mailbox that exists. Until 0.17 a link could only ever be made by the
+// call that creates a mailbox, so a send that failed, or an address a
+// technician mistyped, left nobody - not the API, not staff in the panel -
+// able to send another one, and the error message pointed at a panel that
+// could not do it either.
+func (s *Server) apiMailboxPasswordLink(w http.ResponseWriter, r *http.Request) {
+	key, done := s.apiNeedKey(w, r)
+	if done {
+		return
+	}
+	m := s.apiMailboxOf(w, r)
+	if m == nil {
+		return
+	}
+	var in struct {
+		SendLinkTo string `json:"send_link_to"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	to := strings.TrimSpace(in.SendLinkTo)
+	if to == "" {
+		apiError(w, http.StatusBadRequest, "invalid",
+			"send_link_to is required: a link that takes a mailbox over goes exactly where it is said to", "send_link_to")
+		return
+	}
+	if _, err := mail.ParseAddress(to); err != nil || len(to) > 320 {
+		apiError(w, http.StatusBadRequest, "invalid", "send_link_to is not a valid address", "send_link_to")
+		return
+	}
+	if apiWaits(apiToken(r), false) {
+		s.apiStoreApproval(w, r, key, apiActionMailboxLink, "mailbox:"+m.Address,
+			fmt.Sprintf("a set-password link for %s is sent to %s", m.Address, to),
+			map[string]any{"mailbox_id": m.ID, "send_link_to": to})
+		return
+	}
+	link, err := s.sendNewPasswordLink(r.Context(), m, to, "api:"+apiToken(r).Name)
+	if err != nil {
+		s.apiMailboxLinkError(w, err)
+		return
+	}
+	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.password-link", "mailbox:"+m.Address,
+		"a set-password link was sent to %s over the API and runs out %s", to, link.ExpiresAt.UTC().Format(time.RFC3339))
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{
+		"mailbox_id": m.ID, "address": m.Address, "sent_to": to, "expires_at": link.ExpiresAt.UTC(),
+	})
+}
+
+// sendNewPasswordLink makes a link for a mailbox that exists and sends it.
+// Any link made earlier stops working, the way setting a password another
+// way already ends them.
+func (s *Server) sendNewPasswordLink(ctx context.Context, m *store.Mailbox, to, by string) (*store.PasswordLink, error) {
+	secret, link, err := s.store.CreatePasswordLink(ctx, m.ID, to, by)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.sendPasswordLink(ctx, m, to, secret, link.ExpiresAt); err != nil {
+		s.log.Error("sending the set-password link", "mailbox", m.Address, "to", to, "err", err)
+		_ = s.store.DropPasswordLinks(ctx, m.ID)
+		return nil, errMailNotSent
+	}
+	return link, nil
 }

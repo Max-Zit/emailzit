@@ -403,6 +403,7 @@ func (s *Server) Handler() http.Handler {
 	write("POST /mailboxes/{id}", s.handleMailboxUpdate)
 	staffWrite("POST /mailboxes/{id}/open", s.handleMailboxOpen)
 	write("POST /mailboxes/{id}/password", s.handleMailboxPassword)
+	write("POST /mailboxes/{id}/password-link", s.handleMailboxPasswordLink)
 	write("POST /mailboxes/{id}/reset-2fa", s.fourEyes("mailbox.reset-2fa", s.handleMailboxReset2FA))
 	write("POST /mailboxes/{id}/apppasswords/{pid}/delete", s.handleMailboxAppPasswordDelete)
 	write("POST /mailboxes/{id}/import", s.handleMailboxImport)

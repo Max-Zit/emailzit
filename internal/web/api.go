@@ -149,6 +149,7 @@ func (s *Server) apiHandler() http.Handler {
 	// Managing mailboxes (0.16). Nothing here is open to the read scope,
 	// and every one of them refuses a write without an Idempotency-Key.
 	need("POST /api/v1/domains/{id}/mailboxes", store.ScopeMailboxesWrite, s.apiMailboxCreate)
+	need("POST /api/v1/mailboxes/{id}/password-link", store.ScopeMailboxesWrite, s.apiMailboxPasswordLink)
 	need("PUT /api/v1/mailboxes/{id}/forward", store.ScopeMailboxesOffboard, s.apiMailboxForward)
 	need("PUT /api/v1/mailboxes/{id}/auto_reply", store.ScopeMailboxesOffboard, s.apiMailboxAutoReply)
 	need("POST /api/v1/mailboxes/{id}/delegate", store.ScopeMailboxesOffboard, s.apiMailboxDelegate)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/mail"
 	"net/netip"
 	"regexp"
 	"strconv"
@@ -1222,4 +1223,40 @@ func (m *MailSettings) relay() (string, error) {
 		}
 	}
 	return "[" + host + "]:" + port, nil
+}
+
+// handleMailboxPasswordLink sends a one-time set-password link from the
+// panel. Until 0.17 only the API's create call could make one, so a
+// technician who made a mailbox here had to invent a password and pass it
+// on - which is how passwords end up in chat messages - and a link whose
+// mail failed could not be sent again by anybody.
+func (s *Server) handleMailboxPasswordLink(w http.ResponseWriter, r *http.Request) {
+	m := s.loadMailbox(w, r)
+	if m == nil {
+		return
+	}
+	to := strings.TrimSpace(r.FormValue("send_link_to"))
+	if _, err := mail.ParseAddress(to); err != nil || len(to) > 320 {
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "That is not a valid address.")
+		return
+	}
+	who := "staff"
+	if u := userFrom(r); u != nil {
+		who = u.Username
+	}
+	link, err := s.sendNewPasswordLink(r.Context(), m, to, who)
+	switch {
+	case errors.Is(err, store.ErrTooSoon):
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "A link for this mailbox was sent less than an hour ago.")
+		return
+	case errors.Is(err, errMailNotSent):
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "The link could not be sent; check the address and the mail settings.")
+		return
+	case err != nil:
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
+		return
+	}
+	s.audit(r, "mailbox.password-link", "mailbox:"+m.Address, "a set-password link was sent to %s and runs out %s",
+		to, link.ExpiresAt.UTC().Format(time.RFC3339))
+	s.redirect(w, r, "/mailboxes/"+m.ID, "The link was sent.")
 }

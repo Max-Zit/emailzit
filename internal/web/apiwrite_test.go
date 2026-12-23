@@ -718,3 +718,45 @@ func TestDisableCutsTheOpenConnection(t *testing.T) {
 		t.Error("suspending the customer left its open connections alone")
 	}
 }
+
+// TestPasswordLinkCanBeSentAgain: until 0.17 CreatePasswordLink was
+// called from exactly one place - the call that creates a mailbox - so a
+// send that failed, or an address a technician mistyped, left nobody able
+// to send another link, and the error message pointed at a panel that
+// could not do it either.
+func TestPasswordLinkCanBeSentAgain(t *testing.T) {
+	s, st := testServer(t)
+	h := s.Handler()
+	_, d, _, tok := writeFixture(t, s, st, store.ScopeMailboxesWrite)
+	// a mailbox made the ordinary way, with a password
+	m, err := st.CreateMailbox(context.Background(), store.Staff,
+		store.NewMailbox{DomainID: d.ID, LocalPart: "nina", Password: "a-long-lab-password-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(body, key string) (int, map[string]any) {
+		t.Helper()
+		return call(t, h, "POST", "/api/v1/mailboxes/"+m.ID+"/password-link", tok, body, "Idempotency-Key", key)
+	}
+	// no address: refused, and never a silent fall-back to anything else
+	if code, _ := send(`{}`, "l0"); code != http.StatusBadRequest {
+		t.Errorf("without send_link_to: %d, want 400", code)
+	}
+	if code, _ := send(`{"send_link_to":"not an address"}`, "l1"); code != http.StatusBadRequest {
+		t.Errorf("with a broken address: %d, want 400", code)
+	}
+	// With a real address the lab has no way out, so the honest answer is
+	// 502 - the same one the create call gives, not a quiet success.
+	code, body := send(`{"send_link_to":"someone@example.org"}`, "l2")
+	if code != http.StatusBadGateway && code != http.StatusOK {
+		t.Fatalf("sending a link: %d (%v)", code, body)
+	}
+	if code == http.StatusOK {
+		if body["sent_to"] != "someone@example.org" {
+			t.Errorf("the answer does not say where it went: %v", body)
+		}
+		if body["expires_at"] == nil {
+			t.Error("the answer does not say when the link runs out")
+		}
+	}
+}

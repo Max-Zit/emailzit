@@ -821,7 +821,14 @@ func (s *Server) afterApply(ctx context.Context) error {
 	if out, err := s.Run(ctx, "rspamadm", "configtest"); err != nil {
 		return fmt.Errorf("rspamd: %s", firstLine(out, err))
 	}
-	if out, err := s.Run(ctx, "systemctl", "reload-or-restart", "rspamd"); err != nil {
+	// RESTART, not reload. Rspamd keeps the sockets it is already
+	// listening on across a reload, so a server upgraded from 0.16 went
+	// on answering on 127.0.0.1:11332 and :11334 next to the new unix
+	// sockets - the very ports this version takes away, left open to
+	// every local process until somebody restarted it by hand. Seen on
+	// e1 right after its upgrade on 2026-12-23: the main process had
+	// been running since the 17th and both ports were still there.
+	if out, err := s.Run(ctx, "systemctl", "restart", "rspamd"); err != nil {
 		return fmt.Errorf("rspamd: %s", firstLine(out, err))
 	}
 	return nil

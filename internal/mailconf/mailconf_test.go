@@ -575,3 +575,32 @@ func TestAutoReplyHasAWayOut(t *testing.T) {
 		t.Error("dovecot.conf names no way out for the auto-reply: it would call Postfix's sendmail as the mailbox user and be refused")
 	}
 }
+
+// TestRspamdIsNotOnLoopback: Rspamd's milter and its controller used to
+// listen on 127.0.0.1:11332 and :11334, the controller with
+// secure_ip = 127.0.0.1 - which gives EVERY local process its full
+// rights with no password. On a server that also runs HostZit that is
+// every hosting customer: their cages have no network namespace of their
+// own (confirmed by the HostZit routine on 2026-12-23). They could read
+// the controller's history - sender, recipients, subject and address of
+// every message the server handled - and hand the milter a message
+// claiming a signed-in user to get a valid DKIM signature for any domain
+// on the server.
+func TestRspamdIsNotOnLoopback(t *testing.T) {
+	files, err := Render(Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key", Rspamd: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		body := string(f.Content)
+		for _, bad := range []string{"127.0.0.1:11332", "127.0.0.1:11334", "secure_ip"} {
+			if strings.Contains(body, bad) {
+				t.Errorf("%s still carries %q: every local process reaches Rspamd again", f.Path, bad)
+			}
+		}
+		if f.Path == PostfixMain && !strings.Contains(body, "smtpd_milters = unix:") {
+			t.Error("Postfix talks to the milter over a port again, not the socket")
+		}
+	}
+}

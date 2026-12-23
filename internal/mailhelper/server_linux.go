@@ -264,6 +264,27 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 	if err := os.MkdirAll(mailconf.PostfixMaps, 0o755); err != nil {
 		return err
 	}
+	// Rspamd listens on unix sockets, not on loopback ports: the milter
+	// socket lives INSIDE Postfix's chroot (smtpd is chrooted) and belongs
+	// to the postfix group; the controller socket is root's alone.
+	if rspamdInstalled() {
+		// Rspamd has to CREATE the sockets, so the directories belong to it;
+		// the milter one is group postfix, which only has to walk into it
+		// (0750 gives the group r-x, not write - that is why it must be the
+		// owner, not the group).
+		for dir, gid := range map[string]int{
+			filepath.Dir(mailconf.RspamdMilterSocket):     groupID("postfix"),
+			filepath.Dir(mailconf.RspamdControllerSocket): groupID("_rspamd"),
+		} {
+			if err := os.MkdirAll(dir, 0o750); err != nil {
+				return err
+			}
+			if err := os.Chmod(dir, 0o750); err != nil {
+				return err
+			}
+			_ = os.Chown(dir, userID("_rspamd"), gid)
+		}
+	}
 	old := map[string][]byte{}
 	changed, unboundChanged := false, false
 	for _, f := range files {

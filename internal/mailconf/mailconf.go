@@ -385,6 +385,15 @@ const (
 	RspamdLocalDomains = "/etc/rspamd/emailzit/local_domains.map"
 	// RspamdRiskyMap holds the refused attachment types (one regular expression).
 	RspamdRiskyMap = "/etc/rspamd/emailzit/risky_extensions.map"
+	// RspamdMilterSocket is where Postfix hands messages to Rspamd, and
+	// RspamdControllerSocket is Rspamd's own control endpoint. Both are
+	// unix sockets with group rights, not loopback ports: on a server that
+	// also runs HostZit every hosting account shares 127.0.0.1, so a
+	// loopback port is open to every website on the machine.
+	// Inside Postfix's chroot (/var/spool/postfix), because smtpd runs
+	// chrooted: main.cf names it relative to that root.
+	RspamdMilterSocket     = "/var/spool/postfix/rspamd/milter.sock"
+	RspamdControllerSocket = "/run/rspamd/controller.sock"
 	// RspamdLua is the rule that keeps a signed-in mail user to its own
 	// From address; Rspamd loads this file by itself.
 	RspamdLua = "/etc/rspamd/rspamd.local.lua"
@@ -407,11 +416,13 @@ func rspamdFiles(s Settings) ([]File, error) {
 		"multimap.conf", "composites.conf", "settings.conf", "force_actions.conf", "phishing.conf", "rbl.conf"}
 	data := struct {
 		Settings
-		RiskyMap        string
-		LocalDomainsMap string
-		SenderCheck     string
-		SenderPath      string
-	}{s, RspamdRiskyMap, RspamdLocalDomains, SenderCheck, "/sender"}
+		RiskyMap               string
+		LocalDomainsMap        string
+		SenderCheck            string
+		SenderPath             string
+		RspamdMilterSocket     string
+		RspamdControllerSocket string
+	}{s, RspamdRiskyMap, RspamdLocalDomains, SenderCheck, "/sender", RspamdMilterSocket, RspamdControllerSocket}
 	var out []File
 	for _, n := range names {
 		b, err := render("rspamd/"+n, data)

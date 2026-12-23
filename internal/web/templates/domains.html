@@ -27,6 +27,15 @@
     {{if .User.IsStaff}}<label class="check"><input type="checkbox" name="verified" value="1">{{.T "Verified (I checked that the domain belongs to the customer)"}}</label>{{else}}<p class="small muted">{{.T "After adding it, you prove that the domain is yours with a DNS record; then it receives mail."}}</p>{{end}}
     <div><button class="primary">{{template "icon" "plus"}}{{.T "Add domain"}}</button></div>
   </form>
+  <form method="post" action="/domains/claim" class="stack mt">
+    <p class="small muted">{{.T "Is the name you want already on this server, added by somebody who never proved it? Claim it: you publish a TXT record and the name moves to you. A domain that is not verified carries no mail, so nothing of anybody's is interrupted."}}</p>
+    <div class="cols">
+      <label>{{.T "Domain"}}<input name="name" required placeholder="example.com" spellcheck="false" autocapitalize="none"></label>
+      {{if .User.IsStaff}}<label>{{.T "Customer"}}<select name="customer" required>{{range .Data.Customers}}<option value="{{.ID}}" {{if eq .ID $.Data.Customer}}selected{{end}}>{{.Name}}</option>{{end}}</select></label>{{end}}
+    </div>
+    <div class="row"><button class="secondary">{{.T "Claim it"}}</button>
+      <button class="secondary" formaction="/domains/take-over">{{.T "Prove it"}}</button></div>
+  </form>
   {{else}}<p class="muted">{{.T "Add an active customer first."}} <a href="/customers">{{.T "Customers"}}</a></p>{{end}}
 </section>
 {{end}}

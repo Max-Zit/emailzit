@@ -391,6 +391,8 @@ func (s *Server) Handler() http.Handler {
 	app("GET /domains/{id}", s.handleDomain)
 	write("POST /domains/{id}", s.handleDomainUpdate)
 	write("POST /domains/{id}/verify", s.handleDomainVerify)
+	write("POST /domains/claim", s.handleDomainClaim)
+	write("POST /domains/take-over", s.handleDomainTakeOver)
 	app("POST /domains/{id}/check", s.handleDomain)
 	write("POST /domains/{id}/test", s.handleDomainTest)
 	write("POST /domains/{id}/dkim", s.handleDomainDKIM)

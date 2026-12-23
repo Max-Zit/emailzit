@@ -599,6 +599,16 @@ func (s *Store) CreateDomain(ctx context.Context, sc Scope, customerID, name str
 	_, err = tx.Exec(ctx, `INSERT INTO domains(id, customer_id, name, verified, verify_token) VALUES($1,$2,$3,$4,$5)`,
 		id, customerID, a, verified, auth.RandomToken(16))
 	if isUnique(err) {
+		// The name is on this server. If it was only PARKED - somebody
+		// added it and never proved it - say so with an error of its own,
+		// so the one who really owns it is offered the way out (a TXT
+		// record) instead of a flat refusal it can do nothing about.
+		// The check runs on a fresh connection: after a constraint
+		// violation this transaction answers nothing but its error.
+		_ = tx.Rollback(ctx)
+		if s.parked(ctx, a, customerID) {
+			return nil, ErrParked
+		}
 		return nil, ErrConflict
 	}
 	if err != nil {

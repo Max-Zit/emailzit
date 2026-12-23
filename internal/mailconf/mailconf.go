@@ -279,7 +279,13 @@ func Render(s Settings) ([]File, error) {
 	out := []File{
 		{Path: PostfixMain, Mode: 0o644, Content: nil},
 		{Path: PostfixMaster, Mode: 0o644},
-		{Path: DovecotConf, Mode: 0o644},
+		// dovecot.conf and the Rspamd Lua file carry the token of the
+		// sign-in guard, so they are NOT world-readable: a local user who
+		// read it could report failed sign-ins for any address and get it
+		// blocked, or ask which addresses a login may send as. Dovecot
+		// reads its configuration as root; the helper gives the Lua file
+		// to the _rspamd group below.
+		{Path: DovecotConf, Mode: 0o640},
 	}
 	names := []string{"main.cf", "master.cf", "dovecot.conf"}
 	for i, n := range names {
@@ -432,7 +438,7 @@ func rspamdFiles(s Settings) ([]File, error) {
 		}
 		lua = b
 	}
-	out = append(out, File{Path: RspamdLua, Mode: 0o644, Content: lua})
+	out = append(out, File{Path: RspamdLua, Mode: 0o640, Content: lua})
 	if s.ClamAV {
 		for _, n := range []string{"antivirus.conf", "antivirus_group.conf"} {
 			b, err := render("rspamd/"+n, data)

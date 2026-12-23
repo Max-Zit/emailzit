@@ -50,6 +50,11 @@ import (
 // connectPath is the page FullZit opens in the browser.
 const connectPath = "/connect"
 
+// ssoTriesPerMinute: wrong one-time sign-in links a minute per address.
+// A page on another site can make a browser fetch these, so they get a
+// limit of their own and never feed the panel's sign-in block.
+const ssoTriesPerMinute = 20
+
 // connectTriesPerMinute: ten wrong codes a minute per address, then 429.
 // A code is 32 random bytes and lives two minutes, so this is not what
 // stops guessing - it is what stops a stale console from hammering us.

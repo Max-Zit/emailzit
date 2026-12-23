@@ -756,7 +756,18 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, err := s.store.UseSSOTicket(r.Context(), r.PathValue("token"))
 	if err != nil {
-		s.guard.fail(r.Context(), ip, "", "sso link")
+		// A limit of its own, NOT the block that guards the panel's
+		// sign-in: this is a plain GET, so any page on the internet can
+		// make a visitor's browser fetch /sso/<anything>. Counting that
+		// as a failed sign-in let a stranger's page lock a whole office
+		// out of the panel with a handful of hidden images (found in the
+		// review of 2026-12-23). The tickets are long random strings;
+		// guessing one is not the risk here.
+		if !s.apiRate.allowN("sso:"+ip, s.now(), ssoTriesPerMinute) {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many attempts; try again in a minute", http.StatusTooManyRequests)
+			return
+		}
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}

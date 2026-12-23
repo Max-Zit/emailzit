@@ -289,6 +289,11 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 			// the maps hold no secret, but only Postfix needs them
 			_ = os.Chown(f.Path, 0, groupID("postfix"))
 		}
+		if f.Path == mailconf.RspamdLua {
+			// it carries the token of the sign-in guard (mode 0640), and
+			// Rspamd reads its configuration as _rspamd
+			_ = os.Chown(f.Path, 0, groupID("_rspamd"))
+		}
 		if f.Path == mailconf.UnboundConf {
 			unboundChanged = true
 		}

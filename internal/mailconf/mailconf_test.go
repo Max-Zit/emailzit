@@ -1,6 +1,7 @@
 package mailconf
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 )
@@ -478,6 +479,71 @@ func TestRenderSenderRule(t *testing.T) {
 	for _, f := range files {
 		if f.Path == RspamdLua && strings.Contains(string(f.Content), "set_pre_result") {
 			t.Error("the sender rule was installed without a token to ask with")
+		}
+	}
+}
+
+// TestFilesWithTheTokenAreNotWorldReadable: dovecot.conf and the Rspamd
+// Lua file carry the token of the sign-in guard. Until the review of
+// 2026-12-23 both were written 0644, so any local user could read it and
+// then report failed sign-ins for any address - blocking it - or ask the
+// guard which addresses a login may send as.
+func TestFilesWithTheTokenAreNotWorldReadable(t *testing.T) {
+	s := Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key", Rspamd: true,
+		AuthPolicyToken: "abcdef0123456789abcdef0123456789"} // gitleaks:allow
+	files, err := Render(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, f := range files {
+		if !bytes.Contains(f.Content, []byte(s.AuthPolicyToken)) {
+			continue
+		}
+		seen++
+		if f.Mode&0o007 != 0 {
+			t.Errorf("%s carries the token and is readable by everyone (mode %o)", f.Path, f.Mode)
+		}
+	}
+	if seen < 2 {
+		t.Errorf("only %d files were found to carry the token; the test no longer sees them", seen)
+	}
+}
+
+// TestSubdomainIsNotTheParentDomain: the local-sender rule must mean the
+// domain it names and nothing below it. Postfix's default for
+// parent_domain_matches_subdomains includes smtpd_access_maps, so
+// mail from bounce.firma.rs - a name this server does not host - hit the
+// rule written for firma.rs and was refused for good (review 2026-12-23).
+func TestSubdomainIsNotTheParentDomain(t *testing.T) {
+	files, err := Render(Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var main string
+	for _, f := range files {
+		if f.Path == PostfixMain {
+			main = string(f.Content)
+		}
+	}
+	line := ""
+	for _, l := range strings.Split(main, "\n") {
+		if strings.HasPrefix(l, "parent_domain_matches_subdomains") {
+			line = l
+		}
+	}
+	if line == "" {
+		t.Fatal("main.cf does not set parent_domain_matches_subdomains, so Postfix's default applies and a subdomain hits its parent's rule")
+	}
+	if strings.Contains(line, "smtpd_access_maps") {
+		t.Error("smtpd_access_maps is back in parent_domain_matches_subdomains: mail from a subdomain this server does not host is refused")
+	}
+	// the rest of Postfix's default is kept, or other lookups change meaning
+	for _, want := range []string{"mynetworks", "relay_domains", "debug_peer_list"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("%s was dropped from parent_domain_matches_subdomains", want)
 		}
 	}
 }

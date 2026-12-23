@@ -136,6 +136,62 @@ func apiWaits(t *store.APIToken, containment bool) bool {
 	return !(containment && t.ApprovalsExceptContainment)
 }
 
+// apiOwnApproval names every call that carries out the waiting itself:
+// it stores the request, answers 202 with an approval id and runs when an
+// administrator agrees. EVERY OTHER call that changes something is
+// refused outright for a token that must wait (apiApprovalGate), because
+// letting it through would break the promise the token page makes.
+//
+// It is keyed by METHOD + the route pattern, not by the path, so a path
+// that happens to look like one of these cannot slip in.
+var apiOwnApproval = map[string]bool{
+	"POST /api/v1/domains/{id}/mailboxes":         true,
+	"PUT /api/v1/mailboxes/{id}/forward":          true,
+	"PUT /api/v1/mailboxes/{id}/auto_reply":       true,
+	"POST /api/v1/mailboxes/{id}/delegate":        true,
+	"POST /api/v1/mailboxes/{id}/disable":         true,
+	"POST /api/v1/mailboxes/{id}/enable":          true,
+	"POST /api/v1/mailboxes/{id}/sessions/revoke": true,
+	"POST /api/v1/mailboxes/{id}/password-link":   true,
+}
+
+// apiContainmentRoute names the calls that stop something that is already
+// going wrong. They run at once for a token whose administrator ticked
+// "except containment" - suspending a customer that is sending spam is
+// the same decision as disabling a mailbox. Letting one back IN never is.
+var apiContainmentRoute = map[string]bool{
+	"POST /api/v1/customers/{id}/suspend": true,
+}
+
+// apiTakesAway names a change that only ever REMOVES the caller's own
+// access. Making a console wait for an administrator to let go of its
+// own tokens would leave access alive that somebody wants gone.
+var apiTakesAway = map[string]bool{
+	"DELETE /api/v1/connect": true,
+}
+
+// apiApprovalGate refuses a change that cannot wait for an administrator
+// although the token says every change must. Until 0.16.0 the waiting was
+// checked inside the mailbox handlers only, so a token with the setting on
+// could still terminate a customer or mint an SSO link straight away -
+// while the panel promised "API changes need approval in EmailZit".
+func (s *Server) apiApprovalGate(pattern string, next http.HandlerFunc) http.HandlerFunc {
+	method, _, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet || apiOwnApproval[pattern] || apiTakesAway[pattern] {
+		return next // reads change nothing; the others wait by themselves or only give access up
+	}
+	containment := apiContainmentRoute[pattern]
+	return func(w http.ResponseWriter, r *http.Request) {
+		if t := apiToken(r); t != nil && apiWaits(t, containment) {
+			apiError(w, http.StatusConflict, "approval_required",
+				"this token may only change things an administrator of this EmailZit approves, and this call cannot wait for one; "+
+					"ask an administrator to make the change in the panel, or use a token without that setting", "")
+			return
+		}
+		next(w, r)
+	}
+}
+
 // apiApprovalRunner is what runs when an administrator approves an API
 // write. It gets the stored body, not an HTTP request: faking a request
 // for the API from the panel would be the kind of plumbing nobody can

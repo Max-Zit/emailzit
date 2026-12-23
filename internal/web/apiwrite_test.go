@@ -547,3 +547,114 @@ func TestRevokeTokenWithPendingApproval(t *testing.T) {
 		t.Errorf("the revoked token still works: %d", code)
 	}
 }
+
+// TestEveryWriteRespectsApproval: the token page promises that with
+// "API changes need approval in EmailZit" on, no change goes through
+// without an administrator. Until the review of 2026-12-23 that was only
+// true for the mailbox calls: the gate lived inside those handlers, so a
+// stolen token with the setting on could still terminate a customer or
+// mint an SSO link straight away. The gate is in the route now, and this
+// test walks EVERY API route the server registers.
+func TestEveryWriteRespectsApproval(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	h := s.Handler()
+	// a token that may do everything, and must wait for everything
+	tok, _, err := st.CreateAPITokenFull(ctx, store.NewAPIToken{Name: "waits", By: "test",
+		Scopes: []string{store.ScopeRead, store.ScopeCustomersRead, store.ScopeCustomersWrite, store.ScopeCustomersSuspend,
+			store.ScopeSSO, store.ScopeUsage, store.ScopeMailboxesWrite, store.ScopeMailboxesOffboard, store.ScopeAuditRead},
+		Days: 30, Approvals: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, rt := range s.apiRoutes {
+		method, pattern, ok := strings.Cut(rt.pattern, " ")
+		if !ok || method == http.MethodGet || apiOwnApproval[rt.pattern] || apiTakesAway[rt.pattern] {
+			continue
+		}
+		checked++
+		// a path that reaches the handler: the ids need not exist, because
+		// the gate runs before the handler looks at them
+		path := strings.NewReplacer("{id}", "00000000-0000-0000-0000-000000000000", "{name}", "x.tar.gz").Replace(pattern)
+		r := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", "k-"+pattern)
+		r.RemoteAddr = "127.0.0.1:5555"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusConflict {
+			t.Errorf("%s goes through for a token that must wait: %d, want 409. "+
+				"Give it an approval procedure (apiOwnApproval) or name it in apiContainmentRoute/apiTakesAway with the reason.",
+				rt.pattern, w.Code)
+		}
+	}
+	if checked < 10 {
+		t.Errorf("only %d changing routes were walked; the test no longer sees them", checked)
+	}
+	// containment still runs at once when the administrator ticked it
+	tok2, _, err := st.CreateAPITokenFull(ctx, store.NewAPIToken{Name: "contain", By: "test",
+		Scopes: []string{store.ScopeRead, store.ScopeCustomersRead, store.ScopeCustomersWrite, store.ScopeCustomersSuspend,
+			store.ScopeSSO, store.ScopeUsage, store.ScopeMailboxesWrite, store.ScopeMailboxesOffboard, store.ScopeAuditRead},
+		Days: 30, Approvals: true, ApprovalsExceptContainment: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask2 := func(method, path, key string) int {
+		t.Helper()
+		r := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer "+tok2)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", key)
+		r.RemoteAddr = "127.0.0.1:5555"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if c := ask2("POST", "/api/v1/customers/00000000-0000-0000-0000-000000000000/suspend", "contain-1"); c == http.StatusConflict {
+		t.Error("suspending a customer waits although the token is exempt for containment")
+	}
+	// And the exemption reaches NOTHING else: a token ticked "except
+	// containment" must still wait for every other change, or the tick
+	// would quietly become "no approvals at all".
+	for _, rt := range s.apiRoutes {
+		method, pattern, ok := strings.Cut(rt.pattern, " ")
+		if !ok || method == http.MethodGet || apiOwnApproval[rt.pattern] || apiTakesAway[rt.pattern] || apiContainmentRoute[rt.pattern] {
+			continue
+		}
+		path := strings.NewReplacer("{id}", "00000000-0000-0000-0000-000000000000", "{name}", "x.tar.gz").Replace(pattern)
+		if c := ask2(method, path, "x-"+pattern); c != http.StatusConflict {
+			t.Errorf("%s runs at once for a token exempt only for containment: %d, want 409", rt.pattern, c)
+		}
+	}
+}
+
+// TestContainmentListStaysNarrow: "except containment" is the one tick
+// that lets a change run without an administrator, so what it covers is
+// pinned here. Widening the list is a decision, not a detail: this test
+// has to be changed with it, and whoever changes it writes down why.
+func TestContainmentListStaysNarrow(t *testing.T) {
+	want := map[string]bool{
+		// A customer that is sending spam has to stop NOW; letting one
+		// back in is never containment.
+		"POST /api/v1/customers/{id}/suspend": true,
+	}
+	for p := range apiContainmentRoute {
+		if !want[p] {
+			t.Errorf("%s was added to the containment exemption: it now runs with no administrator. "+
+				"If that is meant, change this test and say why.", p)
+		}
+	}
+	for p := range want {
+		if !apiContainmentRoute[p] {
+			t.Errorf("%s is no longer exempt for containment", p)
+		}
+	}
+	// The mailbox calls carry their containment flag in the handler, not
+	// in this map; those two are disable and sessions/revoke.
+	if apiContainmentRoute["POST /api/v1/customers/{id}/unsuspend"] ||
+		apiContainmentRoute["POST /api/v1/customers/{id}/terminate"] {
+		t.Error("unsuspend or terminate counts as containment")
+	}
+}

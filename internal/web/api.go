@@ -98,7 +98,7 @@ func (s *Server) apiHandler() http.Handler {
 	s.apiRoutes = nil
 	add := func(pattern, scope string, alsoRead bool, h http.HandlerFunc) {
 		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: scope, alsoRead: alsoRead})
-		mux.Handle(pattern, s.apiAuth(scope, alsoRead, h))
+		mux.Handle(pattern, s.apiAuth(scope, alsoRead, s.apiApprovalGate(pattern, h)))
 	}
 	// need: only the named scope opens the call.
 	need := func(pattern, scope string, h http.HandlerFunc) { add(pattern, scope, false, h) }
@@ -110,14 +110,14 @@ func (s *Server) apiHandler() http.Handler {
 	// customers:write), so a token that exists keeps working.
 	alsoNeed := func(pattern, scope, other string, h http.HandlerFunc) {
 		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: scope, also: other})
-		mux.Handle(pattern, s.apiAuthAny(h, scope, other))
+		mux.Handle(pattern, s.apiAuthAny(s.apiApprovalGate(pattern, h), scope, other))
 	}
 	// anyToken: every valid token opens the call, whatever its
 	// permissions. Only for a call that answers about the token's own
 	// requests and shows nothing of anybody else.
 	anyToken := func(pattern string, h http.HandlerFunc) {
 		s.apiRoutes = append(s.apiRoutes, routeInfo{pattern: pattern, who: anyScope})
-		mux.Handle(pattern, s.apiAuth(anyScope, false, h))
+		mux.Handle(pattern, s.apiAuth(anyScope, false, s.apiApprovalGate(pattern, h)))
 	}
 	mux.HandleFunc("GET /api/v1/zit/info", s.apiInfo)
 	read("GET /api/v1/packages", store.ScopeCustomersRead, s.apiPackages)

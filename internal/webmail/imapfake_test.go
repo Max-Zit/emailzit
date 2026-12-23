@@ -2,10 +2,13 @@ package webmail
 
 import (
 	"bufio"
+	"context"
 	"net"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/emersion/go-imap/client"
 )
 
 // fakeIMAP is just enough of an IMAP server to see WHICH commands the
@@ -166,5 +169,50 @@ func TestMoveUsesUIDMove(t *testing.T) {
 	}
 	if !sawMove {
 		t.Errorf("no UID MOVE was sent: %v", f.commands())
+	}
+}
+
+// TestImportAsksForSizesBeforeBodies: go-imap reads a literal into memory
+// whole before this code sees it (read.go: make([]byte, n) with the size
+// the OTHER server declares), so checking m.Size after the fetch - as
+// 0.16 did - is already too late: one huge message can take the panel's
+// memory, and the panel also runs the Postfix policy service and the
+// sign-in guard. The sizes have to be read in a pass of their own, with
+// no body asked for, so a message over the limit is never requested.
+func TestImportAsksForSizesBeforeBodies(t *testing.T) {
+	f := newFakeIMAP(t, "")
+	s, err := Open(f.addr(), "127.0.0.1:0", "ana@a.test", "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	old, err := client.Dial(f.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = old.Logout() }()
+	_ = old.Login("ana@a.test", "token")
+	_, _ = old.Select("INBOX", true)
+	// The fake answers OK to everything, so nothing is copied; what is
+	// being checked is WHICH commands go out.
+	_, _, _ = s.planFolder(context.Background(), old, 3, map[string]bool{})
+	var sawSize, sawBody bool
+	for _, c := range f.commands() {
+		u := strings.ToUpper(c)
+		if !strings.Contains(u, "FETCH") {
+			continue
+		}
+		if strings.Contains(u, "RFC822.SIZE") {
+			sawSize = true
+		}
+		if strings.Contains(u, "BODY.PEEK[]") || strings.Contains(u, "BODY[]") || strings.Contains(u, "RFC822]") {
+			sawBody = true
+		}
+	}
+	if !sawSize {
+		t.Errorf("the planning pass did not ask for the sizes: %v", f.commands())
+	}
+	if sawBody {
+		t.Errorf("the planning pass asked for a body; a message over the limit would be read into memory: %v", f.commands())
 	}
 }

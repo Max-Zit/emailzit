@@ -157,7 +157,6 @@ func targetFolder(f *imap.MailboxInfo, _ *imap.MailboxStatus, roles map[string]s
 	}
 	return name
 }
-
 func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to string, progress Progress, nf, copiedBefore, skippedBefore int) (int, int, error) {
 	st, err := old.Select(from, true)
 	if err != nil {
@@ -173,59 +172,53 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 	if err != nil {
 		return 0, 0, err
 	}
-	var copied, skipped int
-	const batch = 50
-	for start := uint32(1); start <= st.Messages; start += batch {
+	// FIRST the sizes, WITHOUT the bodies.
+	//
+	// go-imap reads a literal into memory whole before this code sees it
+	// (read.go: make([]byte, n) with the size the OTHER server declares,
+	// then io.ReadFull), and its own guard, Reader.MaxLiteralSize, cannot
+	// be reached from outside the package. So checking m.Size after the
+	// fetch, as this did until 0.17, is already too late: one huge message
+	// takes the panel's memory - and the panel also runs the Postfix policy
+	// service and the sign-in guard, so submission stops for everybody,
+	// while the import is put back in the queue and starts over. Found in
+	// the review of 2026-12-23.
+	//
+	// Asking for the sizes first costs one more pass over the folder and
+	// means a message that is too big is never requested at all.
+	plan, skipped, err := s.planFolder(ctx, old, st.Messages, have)
+	if err != nil {
+		return 0, skipped, err
+	}
+	copied := 0
+	for len(plan) > 0 {
 		if ctx.Err() != nil {
 			return copied, skipped, ctx.Err()
 		}
-		end := min(start+batch-1, st.Messages)
+		// Bodies are fetched in batches built by SIZE, not by count: many
+		// small messages still travel together, and a big one goes alone.
 		set := new(imap.SeqSet)
-		set.AddRange(start, end)
+		var budget int64
+		n := 0
+		for n < len(plan) && (n == 0 || budget+plan[n].size <= maxHeldBytes) {
+			set.AddNum(plan[n].seq)
+			budget += plan[n].size
+			n++
+		}
+		plan = plan[n:]
 		section := &imap.BodySectionName{Peek: true}
-		ch := make(chan *imap.Message, batch)
+		ch := make(chan *imap.Message, 4)
 		done := make(chan error, 1)
 		go func() {
-			done <- old.Fetch(set, []imap.FetchItem{imap.FetchFlags, imap.FetchInternalDate, imap.FetchEnvelope, imap.FetchRFC822Size, section.FetchItem()}, ch)
+			done <- old.Fetch(set, []imap.FetchItem{imap.FetchFlags, imap.FetchInternalDate, section.FetchItem()}, ch)
 		}()
-		type msg struct {
-			flags []string
-			date  time.Time
-			raw   []byte
-		}
-		var list []msg
-		var held int64
-		// append what has been read so far and let go of it: a batch of 50
-		// messages of up to 50 MB each would otherwise be 2.5 GB in the
-		// panel's memory at once.
-		flush := func() error {
-			for _, m := range list {
-				if err := s.c.Append(to, m.flags, m.date, bytes.NewReader(m.raw)); err != nil {
-					if strings.Contains(strings.ToUpper(err.Error()), "QUOTA") {
-						return errors.New("the mailbox is full; give it more space and start the import again (what is copied stays)")
-					}
-					return err
-				}
-				copied++
-			}
-			list, held = nil, 0
-			return nil
-		}
-		var fetchErr error
+		var appendErr error
 		for m := range ch {
-			if fetchErr != nil {
-				// An append failed: the rest of the batch is read off the
-				// channel and dropped, so the fetch can finish and the error
-				// is reported below instead of being buried.
-				continue
-			}
-			id := msgKey(m)
-			if id != "" && have[id] {
-				skipped++
-				continue
+			if appendErr != nil {
+				continue // drain, so the fetch can finish and report
 			}
 			r := m.GetBody(section)
-			if r == nil || m.Size > MaxImportSize {
+			if r == nil {
 				skipped++
 				continue
 			}
@@ -236,29 +229,73 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 					flags = append(flags, f)
 				}
 			}
-			list = append(list, msg{flags, m.InternalDate, raw})
-			held += int64(len(raw))
-			if id != "" {
-				have[id] = true
+			if err := s.c.Append(to, flags, m.InternalDate, bytes.NewReader(raw)); err != nil {
+				if strings.Contains(strings.ToUpper(err.Error()), "QUOTA") {
+					appendErr = errors.New("the mailbox is full; give it more space and start the import again (what is copied stays)")
+					continue
+				}
+				appendErr = err
+				continue
 			}
-			if held >= maxHeldBytes && fetchErr == nil {
-				// The channel keeps being drained to the end either way: the
-				// fetch of this batch has to finish before the next one.
-				fetchErr = flush()
-			}
+			copied++
 		}
 		if err := <-done; err != nil {
 			return copied, skipped, err
 		}
-		if fetchErr != nil {
-			return copied, skipped, fetchErr
-		}
-		if err := flush(); err != nil {
-			return copied, skipped, err
+		if appendErr != nil {
+			return copied, skipped, appendErr
 		}
 		progress(nf, copiedBefore+copied, skippedBefore+skipped)
 	}
 	return copied, skipped, nil
+}
+
+// planned is one message worth fetching: where it is and how big the
+// other server says it is.
+type planned struct {
+	seq  uint32
+	size int64
+}
+
+// planFolder reads the sizes and the Message-IDs of a folder without
+// asking for a single body, and returns what is worth fetching. A message
+// that is too big, or already here, is counted as skipped and never
+// requested.
+func (s *Session) planFolder(ctx context.Context, old *client.Client, messages uint32, have map[string]bool) ([]planned, int, error) {
+	var out []planned
+	skipped := 0
+	const batch = 500 // headers only: cheap
+	for start := uint32(1); start <= messages; start += batch {
+		if ctx.Err() != nil {
+			return nil, skipped, ctx.Err()
+		}
+		set := new(imap.SeqSet)
+		set.AddRange(start, min(start+batch-1, messages))
+		ch := make(chan *imap.Message, 64)
+		done := make(chan error, 1)
+		go func() {
+			done <- old.Fetch(set, []imap.FetchItem{imap.FetchEnvelope, imap.FetchRFC822Size}, ch)
+		}()
+		for m := range ch {
+			id := msgKey(m)
+			if id != "" && have[id] {
+				skipped++
+				continue
+			}
+			if m.Size > MaxImportSize {
+				skipped++
+				continue
+			}
+			if id != "" {
+				have[id] = true
+			}
+			out = append(out, planned{seq: m.SeqNum, size: int64(m.Size)})
+		}
+		if err := <-done; err != nil {
+			return nil, skipped, err
+		}
+	}
+	return out, skipped, nil
 }
 
 // MaxImportSize is the largest message copied (bigger ones are skipped).
@@ -303,7 +340,9 @@ func msgKey(m *imap.Message) string {
 	return fmt.Sprintf("x:%d|%s|%s|%d", m.Envelope.Date.Unix(), from, m.Envelope.Subject, m.Size)
 }
 
-// maxHeldBytes is how much of a batch is kept in memory before it is written
-// into the new mailbox. Without it a batch of 50 messages of up to
-// MaxImportSize each would be 2.5 GB in the panel's memory at once.
+// maxHeldBytes is the size budget of ONE body fetch: messages are asked
+// for in batches built by their declared size, so many small ones still
+// travel together and a big one goes alone. Without it a batch of 50
+// messages of up to MaxImportSize each would be 2.5 GB in the panel's
+// memory at once - and the panel also runs the Postfix policy service.
 const maxHeldBytes = 64 << 20

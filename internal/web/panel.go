@@ -623,7 +623,9 @@ func (s *Server) handleDomainCreate(w http.ResponseWriter, r *http.Request) {
 	verified := !sc.IsCustomer() && r.FormValue("verified") == "1" || !m.RequireVerification || m.Dedicated
 	d, err := s.store.CreateDomain(r.Context(), sc, r.FormValue("customer"), r.FormValue("name"), verified)
 	if err != nil {
-		s.redirectErr(w, r, "/domains", mailErr(err))
+		// claimErr, not mailErr: when the name is only PARKED the person
+		// has to be told what to do about it, not just that it is taken.
+		s.redirectErr(w, r, "/domains", claimErr(err))
 		return
 	}
 	s.audit(r, "domain.create", "domain:"+d.Name, "customer %s, verified %v", d.CustomerName, d.Verified)

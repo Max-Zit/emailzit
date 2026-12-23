@@ -264,7 +264,7 @@ func run() error {
 		// this for every authenticated message (the envelope sender is
 		// Postfix's business, the header is the milter's). Any error
 		// allows the message: a server that cannot ask must not stop mail.
-		g.Sender = func(login, from string) (bool, bool) {
+		g.Sender = func(login string, from []string) (bool, bool) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			known, allowed, err := st.MaySendAs(ctx, login, from)

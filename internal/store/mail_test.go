@@ -485,7 +485,7 @@ func TestMaySendAs(t *testing.T) {
 	must(t, err)
 	_, err = f.st.CreateAlias(ctx, sc, f.da.ID, "info", []string{"ana@a.test"}, true)
 	must(t, err)
-	check := func(login, from string) (bool, bool) {
+	check := func(login string, from ...string) (bool, bool) {
 		t.Helper()
 		known, allowed, err := f.st.MaySendAs(ctx, login, from)
 		must(t, err)
@@ -524,5 +524,49 @@ func TestMaySendAs(t *testing.T) {
 		Disabled: true, PackageID: f.ana.PackageID}))
 	if known, _ := check("ana@a.test", "ana@a.test"); known {
 		t.Error("a disabled mailbox is still known to the sender check")
+	}
+}
+
+// TestMaySendAsPlusAndSeveral: the two the review of 2026-12-23 found in
+// the rule as 0.16.0 shipped it. A plus address is the user's OWN address
+// (the server delivers it, recipient_delimiter), so refusing it turned
+// valid mail away; and the header was read one address deep, so a
+// colleague named next to the sender went through.
+func TestMaySendAsPlusAndSeveral(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	sc := Scope{CustomerID: f.a.ID}
+	_, err := f.st.CreateMailbox(ctx, sc, NewMailbox{DomainID: f.da.ID, LocalPart: "sef", Password: pw})
+	must(t, err)
+	check := func(login string, from ...string) (bool, bool) {
+		t.Helper()
+		known, allowed, err := f.st.MaySendAs(ctx, login, from)
+		must(t, err)
+		return known, allowed
+	}
+	// her own address with an extension: hers, and it must go out
+	for _, from := range []string{"ana+shop@a.test", "ana+a+b@a.test", "ANA+Shop@A.test"} {
+		if known, allowed := check("ana@a.test", from); !known || !allowed {
+			t.Errorf("ana may not send as her own %s (known %v)", from, known)
+		}
+	}
+	// a colleague's address with an extension is still a colleague's
+	if known, allowed := check("ana@a.test", "sef+x@a.test"); !known || allowed {
+		t.Errorf("ana may send as sef+x@a.test (known %v)", known)
+	}
+	// every address of the header counts, in any order
+	if known, allowed := check("ana@a.test", "ana@a.test", "sef@a.test"); !known || allowed {
+		t.Errorf("a colleague next to her own address goes through (known %v)", known)
+	}
+	if known, allowed := check("ana@a.test", "sef@a.test", "ana@a.test"); !known || allowed {
+		t.Errorf("a colleague first goes through (known %v)", known)
+	}
+	// several addresses that are ALL hers are fine
+	if known, allowed := check("ana@a.test", "ana@a.test", "ana+shop@a.test"); !known || !allowed {
+		t.Errorf("her own two addresses are refused (known %v)", known)
+	}
+	// an empty header decides nothing
+	if known, _ := check("ana@a.test"); known {
+		t.Error("an empty header counts as known")
 	}
 }

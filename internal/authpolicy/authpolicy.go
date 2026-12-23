@@ -219,11 +219,14 @@ const SenderPath = "/sender"
 // when the login is not a mailbox of this server at all (mail from
 // websites names the hosting account, the HostZit relay signs in with a
 // login of its own): nothing is decided for those. nil = the check is off.
-type MaySend func(login, from string) (known, allowed bool)
+type MaySend func(login string, from []string) (known, allowed bool)
 
 type senderRequest struct {
 	Login string `json:"login"`
-	From  string `json:"from"`
+	// From carries EVERY address of the header, not just the first:
+	// "From: ana@x, sef@x" is a header a signed-in user may not send,
+	// and reading only the first one let it through in 0.16.0.
+	From []string `json:"from"`
 }
 
 type senderReply struct {
@@ -243,8 +246,13 @@ func (g *Guard) serveSender(w http.ResponseWriter, r *http.Request) {
 	rep := senderReply{Allowed: true}
 	if g.Sender != nil {
 		login := strings.ToLower(strings.TrimSpace(req.Login))
-		from := strings.ToLower(strings.TrimSpace(req.From))
-		if login != "" && from != "" {
+		var from []string
+		for _, a := range req.From {
+			if a = strings.ToLower(strings.TrimSpace(a)); a != "" {
+				from = append(from, a)
+			}
+		}
+		if login != "" && len(from) > 0 {
 			rep.Known, rep.Allowed = g.Sender(login, from)
 		}
 	}

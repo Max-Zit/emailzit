@@ -1549,13 +1549,50 @@ func (s *Store) AliasByAddress(ctx context.Context, sc Scope, addr string) (*Ali
 // does not is NOT a mailbox of this server - the socket for mail from
 // websites names the hosting account with XCLIENT, and the HostZit relay
 // signs in with a login of its own - and nothing about it is decided here.
-func (s *Store) MaySendAs(ctx context.Context, login, from string) (known, allowed bool, err error) {
+// EVERY address of the From header is checked, not just the first: a
+// header that names a colleague next to the sender is exactly what this
+// rule is for. An address is also compared WITHOUT its "+extension",
+// because the server delivers plus addresses (recipient_delimiter in
+// main.cf) and ana+shop@ is ana's own address - refusing it, as 0.16.0
+// did, turns valid mail away.
+func (s *Store) MaySendAs(ctx context.Context, login string, from []string) (known, allowed bool, err error) {
 	login = strings.ToLower(strings.TrimSpace(login))
-	from = strings.ToLower(strings.TrimSpace(from))
 	if login == "" {
 		return false, false, nil
 	}
+	addrs, bases := make([]string, 0, len(from)), make([]string, 0, len(from))
+	for _, a := range from {
+		a = strings.ToLower(strings.TrimSpace(a))
+		if a == "" {
+			continue
+		}
+		addrs = append(addrs, a)
+		bases = append(bases, stripPlus(a))
+	}
+	if len(addrs) == 0 {
+		return false, false, nil
+	}
+	// Allowed only when EVERY address of the header is one this login may
+	// use, in its own shape or without its "+extension": the answer is the
+	// absence of an address that is neither.
 	err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mta_sender_logins WHERE login=$1),
-		EXISTS(SELECT 1 FROM mta_sender_logins WHERE login=$1 AND sender=$2)`, login, from).Scan(&known, &allowed)
+		NOT EXISTS(
+			SELECT 1 FROM unnest($2::text[], $3::text[]) AS t(a, b)
+			WHERE NOT EXISTS(
+				SELECT 1 FROM mta_sender_logins WHERE login=$1 AND (sender=t.a OR sender=t.b)))`,
+		login, addrs, bases).Scan(&known, &allowed)
 	return known, allowed, err
+}
+
+// stripPlus removes a "+extension" from the local part, the way Postfix's
+// recipient_delimiter does.
+func stripPlus(addr string) string {
+	local, domain, ok := strings.Cut(addr, "@")
+	if !ok {
+		return addr
+	}
+	if base, _, found := strings.Cut(local, "+"); found && base != "" {
+		return base + "@" + domain
+	}
+	return addr
 }

@@ -117,27 +117,28 @@ func runMailHelper(ctx context.Context, dbURL, relay string) error {
 	req := mailhelper.Request{Action: mailhelper.ActionApply, MaxMessageMB: 50, By: "start"}
 	var raw []byte
 	if err := db.QueryRow(ctx, `SELECT value::text FROM settings WHERE key='mail'`).Scan(&raw); err == nil {
-		var m struct {
-			Hostname     string `json:"hostname"`
-			MaxMessageMB int    `json:"max_message_mb"`
-			RelayHost    string `json:"relay_host"`
-			RelayUser    string `json:"relay_user"`
-			ClamAV       bool   `json:"clamav"`
-			IPv4Only     bool   `json:"ipv4_only"`
-			AllowRisky   bool   `json:"allow_risky_attachments"`
-			ExtraSigs    bool   `json:"extra_signatures"`
-			OutboundIPs  []struct {
-				Address string `json:"address"`
-				HELO    string `json:"helo"`
-			} `json:"outbound_ips"`
-		}
+		var m startMail
 		if json.Unmarshal(raw, &m) == nil {
 			req.Hostname = m.Hostname
 			req.Relay, req.RelayUser, req.RelayPassword = startRelay(m.RelayHost, m.RelayUser)
 			req.ClamAV, req.IPv4Only = m.ClamAV, m.IPv4Only
 			req.AllowRiskyAttachments, req.ExtraSignatures = m.AllowRisky, m.ClamAV && m.ExtraSigs
+			req.AllowDMARCFailures, req.SpamhausDQS, req.SpamhausOff = m.AllowDMARC, m.SpamhausDQS, m.SpamhausOff
 			for _, o := range m.OutboundIPs {
 				req.OutboundIPs = append(req.OutboundIPs, mailconf.OutboundIP{Address: o.Address, HELO: o.HELO})
+			}
+			for _, t := range m.Routes {
+				// The password is not in the settings; it is in the file only
+				// root can read, the same way the relay's is.
+				rt := mailconf.Route{Domain: t.Domain, Host: t.Host, Port: t.Port, User: t.User}
+				if t.User != "" {
+					if rt.Password = startRoutePassword(rt); rt.Password == "" {
+						// without its password the route would sign in with
+						// nothing; the panel leaves it out for that reason too
+						continue
+					}
+				}
+				req.Routes = append(req.Routes, rt)
 			}
 			if m.MaxMessageMB > 0 {
 				req.MaxMessageMB = m.MaxMessageMB
@@ -304,4 +305,53 @@ func startMTASTS(ctx context.Context, log *slog.Logger) {
 		}
 	}()
 	log.Info("MTA-STS lookup listening", "socket", l.Addr().String())
+}
+
+// startRoutePassword reads a route's login from the file only root can
+// read, the same shape startRelay uses for the relay: one line per route,
+// "<nexthop> <user>:<password>".
+func startRoutePassword(r mailconf.Route) string {
+	b, err := os.ReadFile(mailconf.RoutePasswordFile)
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.SplitN(l, " ", 2)
+		if len(f) != 2 || f[0] != r.Nexthop() {
+			continue
+		}
+		if u, p, ok := strings.Cut(f[1], ":"); ok && u == r.User {
+			return p
+		}
+	}
+	return ""
+}
+
+// startMail is the saved mail configuration as the START reads it. It has
+// to carry every field of web.MailSettings that reaches the mail helper,
+// because the helper writes the whole configuration from what it is given:
+// a field missing here is dropped at every restart while the panel still
+// shows it. TestStartMailKnowsEverySetting compares the two.
+type startMail struct {
+	Hostname     string `json:"hostname"`
+	MaxMessageMB int    `json:"max_message_mb"`
+	RelayHost    string `json:"relay_host"`
+	RelayUser    string `json:"relay_user"`
+	ClamAV       bool   `json:"clamav"`
+	IPv4Only     bool   `json:"ipv4_only"`
+	AllowRisky   bool   `json:"allow_risky_attachments"`
+	ExtraSigs    bool   `json:"extra_signatures"`
+	AllowDMARC   bool   `json:"allow_dmarc_failures"`
+	SpamhausDQS  string `json:"spamhaus_dqs"`
+	SpamhausOff  bool   `json:"spamhaus_off"`
+	Routes       []struct {
+		Domain string `json:"domain"`
+		Host   string `json:"host"`
+		Port   int    `json:"port"`
+		User   string `json:"user"`
+	} `json:"routes"`
+	OutboundIPs []struct {
+		Address string `json:"address"`
+		HELO    string `json:"helo"`
+	} `json:"outbound_ips"`
 }

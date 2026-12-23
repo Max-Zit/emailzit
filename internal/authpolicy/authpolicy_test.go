@@ -70,11 +70,16 @@ func TestGuard(t *testing.T) {
 // else lets it through, because a mail server that cannot ask must not
 // stop mail.
 func TestSenderCheck(t *testing.T) {
-	g := &Guard{Token: "tok", Sender: func(login, from string) (bool, bool) {
+	g := &Guard{Token: "tok", Sender: func(login string, from []string) (bool, bool) {
 		if login != "ana@a.test" {
 			return false, false // not a mailbox of this server
 		}
-		return true, from == "ana@a.test"
+		for _, a := range from {
+			if a != "ana@a.test" {
+				return true, false
+			}
+		}
+		return true, len(from) > 0
 	}}
 	ask := func(body string) senderReply {
 		t.Helper()
@@ -91,21 +96,21 @@ func TestSenderCheck(t *testing.T) {
 		}
 		return rep
 	}
-	if rep := ask(`{"login":"ana@a.test","from":"ana@a.test"}`); !rep.Known || !rep.Allowed {
+	if rep := ask(`{"login":"ana@a.test","from":["ana@a.test"]}`); !rep.Known || !rep.Allowed {
 		t.Errorf("her own address: %+v", rep)
 	}
-	if rep := ask(`{"login":"ana@a.test","from":"sef@a.test"}`); !rep.Known || rep.Allowed {
+	if rep := ask(`{"login":"ana@a.test","from":["sef@a.test"]}`); !rep.Known || rep.Allowed {
 		t.Errorf("a colleague's address: %+v", rep)
 	}
 	// a login that is not a mailbox here, and an empty one: not refused
-	for _, b := range []string{`{"login":"wordpress-7","from":"x@a.test"}`, `{"login":"","from":"x@a.test"}`, `{"from":"x@a.test"}`} {
+	for _, b := range []string{`{"login":"wordpress-7","from":["x@a.test"]}`, `{"login":"","from":["x@a.test"]}`, `{"from":["x@a.test"]}`} {
 		if rep := ask(b); rep.Known {
 			t.Errorf("%s counts as a mailbox: %+v", b, rep)
 		}
 	}
 	// without a check wired up nothing is refused
 	off := &Guard{Token: "tok"}
-	r := httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":"sef@a.test"}`))
+	r := httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":["sef@a.test"]}`))
 	r.Header.Set("Authorization", "Bearer tok")
 	w := httptest.NewRecorder()
 	off.ServeHTTP(w, r)
@@ -117,11 +122,46 @@ func TestSenderCheck(t *testing.T) {
 		t.Errorf("with the check off: %+v", rep)
 	}
 	// and the wrong token reaches nothing
-	r = httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":"sef@a.test"}`))
+	r = httptest.NewRequest("POST", SenderPath, strings.NewReader(`{"login":"ana@a.test","from":["sef@a.test"]}`))
 	r.Header.Set("Authorization", "Bearer wrong")
 	w = httptest.NewRecorder()
 	g.ServeHTTP(w, r)
 	if w.Code != http.StatusForbidden {
 		t.Errorf("a wrong token answered %d", w.Code)
+	}
+}
+
+// TestSenderCheckReadsEveryAddress: a header that names a colleague next
+// to the sender must be refused. 0.16.0 read only the first address.
+func TestSenderCheckReadsEveryAddress(t *testing.T) {
+	var got []string
+	g := &Guard{Token: "tok", Sender: func(login string, from []string) (bool, bool) {
+		got = from
+		for _, a := range from {
+			if a != "ana@a.test" {
+				return true, false
+			}
+		}
+		return true, true
+	}}
+	ask := func(body string) senderReply {
+		t.Helper()
+		r := httptest.NewRequest("POST", SenderPath, strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer tok")
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, r)
+		var rep senderReply
+		_ = json.Unmarshal(w.Body.Bytes(), &rep)
+		return rep
+	}
+	if rep := ask(`{"login":"ana@a.test","from":["ana@a.test","sef@a.test"]}`); !rep.Known || rep.Allowed {
+		t.Errorf("a colleague next to the sender: known %v allowed %v, want known and refused", rep.Known, rep.Allowed)
+	}
+	if len(got) != 2 {
+		t.Errorf("the check was asked about %d addresses, want both", len(got))
+	}
+	// an empty list decides nothing, so the message goes through
+	if rep := ask(`{"login":"ana@a.test","from":[]}`); rep.Known || !rep.Allowed {
+		t.Errorf("no usable address: known %v allowed %v, want the message through", rep.Known, rep.Allowed)
 	}
 }

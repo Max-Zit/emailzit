@@ -42,11 +42,25 @@ rspamd_config:register_symbol({
     if not user then
       return
     end
+    -- EVERY address of the header, not just the first: "From: ana@x,
+    -- sef@x" is exactly the forgery this rule is for, and reading only
+    -- from[1] let it through (0.16.0).
     local from = task:get_from("mime")
-    if not from or not from[1] or not from[1]["addr"] or from[1]["addr"] == "" then
+    if not from then
       return
     end
-    local addr = from[1]["addr"]
+    local addrs, shown = {}, nil
+    for _, a in ipairs(from) do
+      if a["addr"] and a["addr"] ~= "" then
+        addrs[#addrs + 1] = string.format("%q", a["addr"])
+        shown = shown or a["addr"]
+      end
+    end
+    if #addrs == 0 then
+      return
+    end
+    local addr = shown
+    local list = "[" .. table.concat(addrs, ",") .. "]"
     local function answered(err, code, body)
       if err or code ~= 200 or not body then
         rspamd_logger.infox(task, "sender check not answered: %s", err or code)
@@ -72,7 +86,7 @@ rspamd_config:register_symbol({
       task = task,
       url = sender_url,
       headers = { Authorization = sender_token, ["Content-Type"] = "application/json" },
-      body = string.format('{"login":%s,"from":%s}', string.format("%q", user), string.format("%q", addr)),
+      body = string.format('{"login":%s,"from":%s}', string.format("%q", user), list),
       timeout = 5,
       method = "POST",
       callback = answered,

@@ -215,6 +215,8 @@ func (s *Server) do(ctx context.Context, r Request) error {
 		return s.expunge(ctx, r)
 	case ActionShare:
 		return s.share(ctx, r)
+	case ActionKick:
+		return s.kick(ctx, r)
 	}
 	return errors.New("unknown action")
 }

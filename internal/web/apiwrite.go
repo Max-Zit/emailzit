@@ -343,10 +343,18 @@ func (s *Server) setMailboxDisabled(ctx context.Context, m *store.Mailbox, disab
 	if m.Disabled == disabled {
 		return nil // nothing to do; the answer says the state either way
 	}
-	return s.store.UpdateMailbox(ctx, store.Staff, m.ID, store.MailboxUpdate{
+	if err := s.store.UpdateMailbox(ctx, store.Staff, m.ID, store.MailboxUpdate{
 		DisplayName: m.DisplayName, QuotaMB: m.QuotaMB, Disabled: disabled,
 		SendBlocked: m.SendBlocked, SendPerHour: m.SendPerHour, SendPerDay: m.SendPerDay, PackageID: m.PackageID,
-	})
+	}); err != nil {
+		return err
+	}
+	if disabled {
+		// the sessions in the database are gone; the connection a client
+		// is holding open is not, until Dovecot is told
+		s.cutMailSessions(ctx, m.Address)
+	}
+	return nil
 }
 
 // apiMailboxSignOut ends every session and webmail token of a mailbox.
@@ -372,8 +380,11 @@ func (s *Server) apiMailboxSignOut(w http.ResponseWriter, r *http.Request) {
 		storeAPIError(w, err)
 		return
 	}
+	// Signing out has to reach the connection a mail program is holding
+	// open, or "every session ended" is not true of the one that matters.
+	s.cutMailSessions(r.Context(), m.Address)
 	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.sign-out", "mailbox:"+m.Address,
-		"%d session(s) of %s were ended over the API; app passwords of mail programs were kept", n, m.Address)
+		"%d session(s) of %s were ended over the API, the open connections cut; app passwords of mail programs were kept", n, m.Address)
 	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address, "sessions_ended": n})
 }
 
@@ -880,4 +891,40 @@ func str(v any) string {
 func anyList(v any) []any {
 	l, _ := v.([]any)
 	return l
+}
+
+// cutMailSessions ends the IMAP and POP3 connections a mailbox is holding
+// RIGHT NOW. Everything else (disabling, a new password, a revoked app
+// password, a suspended customer) only stops the next sign-in, so without
+// this somebody already connected keeps reading new mail for as long as
+// the client leaves the connection open.
+//
+// It is best effort by design: the change in the database has already
+// happened and must not be rolled back because Dovecot could not be
+// reached. A failure is a warning in the log, not a failed call.
+func (s *Server) cutMailSessions(ctx context.Context, address string) {
+	if s.Mail == nil || address == "" {
+		return
+	}
+	if err := s.Mail.Kick(ctx, address); err != nil {
+		s.log.Warn("the open mail connections could not be cut", "mailbox", address, "err", err)
+	}
+}
+
+// cutCustomerSessions cuts the open mail connections of every mailbox of
+// a customer. Suspending a customer stops the next sign-in for all of
+// them at once (the views leave a suspended customer out), so the
+// connections already open are the only way its mail keeps flowing.
+func (s *Server) cutCustomerSessions(ctx context.Context, customerID string) {
+	if s.Mail == nil {
+		return
+	}
+	boxes, err := s.store.Mailboxes(ctx, store.Staff, store.MailboxFilter{CustomerID: customerID, Limit: store.All})
+	if err != nil {
+		s.log.Warn("the mailboxes of the customer could not be read to cut their connections", "customer", customerID, "err", err)
+		return
+	}
+	for _, m := range boxes {
+		s.cutMailSessions(ctx, m.Address)
+	}
 }

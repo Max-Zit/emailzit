@@ -910,6 +910,11 @@ func (s *Server) handleMailboxUpdate(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
 		return
 	}
+	if u.Disabled && !m.Disabled {
+		// switching it off stops the next sign-in; the connection a mail
+		// program is holding open has to be cut as well
+		s.cutMailSessions(r.Context(), m.Address)
+	}
 	if saved, err := s.store.MailboxByID(r.Context(), scopeOf(r), m.ID); err == nil {
 		m = saved // the plan sets the size, so say what was really stored
 	}
@@ -969,7 +974,10 @@ func (s *Server) handleMailboxPassword(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
 		return
 	}
-	s.audit(r, "mailbox.password", "mailbox:"+m.Address, "web password set; the mail user was signed out")
+	// A new password is often set BECAUSE the old one is in the wrong
+	// hands, so the connections open with the old one go too.
+	s.cutMailSessions(r.Context(), m.Address)
+	s.audit(r, "mailbox.password", "mailbox:"+m.Address, "web password set; the mail user was signed out and the open connections cut")
 	s.redirect(w, r, "/mailboxes/"+m.ID, "Password changed.")
 }
 

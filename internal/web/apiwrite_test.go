@@ -658,3 +658,63 @@ func TestContainmentListStaysNarrow(t *testing.T) {
 		t.Error("unsuspend or terminate counts as containment")
 	}
 }
+
+// kickMail remembers which mailboxes were cut loose.
+type kickMail struct {
+	stubMail
+	kicked []string
+}
+
+func (m *kickMail) Kick(_ context.Context, address string) error {
+	m.kicked = append(m.kicked, address)
+	return nil
+}
+
+// TestDisableCutsTheOpenConnection: switching a mailbox off, signing it
+// out and stopping its customer all used to stop the NEXT sign-in only.
+// Somebody already connected over IMAP kept reading new mail - so the
+// containment a console was given in 0.16 did not contain (review of
+// 2026-12-23).
+func TestDisableCutsTheOpenConnection(t *testing.T) {
+	s, st := testServer(t)
+	mail := &kickMail{}
+	s.Mail = mail
+	h := s.Handler()
+	c, _, m, tok := writeFixture(t, s, st, store.ScopeMailboxesWrite, store.ScopeMailboxesOffboard, store.ScopeCustomersWrite)
+	call := func(path string, key string) int {
+		t.Helper()
+		r := httptest.NewRequest("POST", path, strings.NewReader(`{}`))
+		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Idempotency-Key", key)
+		r.RemoteAddr = "127.0.0.1:5555"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := call("/api/v1/mailboxes/"+m.ID+"/disable", "d1"); code != 200 {
+		t.Fatalf("disable: %d", code)
+	}
+	if len(mail.kicked) != 1 || mail.kicked[0] != m.Address {
+		t.Errorf("disabling did not cut the open connections: %v", mail.kicked)
+	}
+	mail.kicked = nil
+	if code := call("/api/v1/mailboxes/"+m.ID+"/sessions/revoke", "r1"); code != 200 {
+		t.Fatalf("sessions/revoke: %d", code)
+	}
+	if len(mail.kicked) != 1 {
+		t.Errorf("signing out did not cut the open connections: %v", mail.kicked)
+	}
+	// stopping the customer reaches every mailbox of it
+	mail.kicked = nil
+	r := httptest.NewRequest("POST", "/api/v1/customers/"+c.ID+"/suspend", strings.NewReader(`{}`))
+	r.Header.Set("Authorization", "Bearer "+tok)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Idempotency-Key", "s1")
+	r.RemoteAddr = "127.0.0.1:5555"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code == 200 && len(mail.kicked) == 0 {
+		t.Error("suspending the customer left its open connections alone")
+	}
+}

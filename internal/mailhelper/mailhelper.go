@@ -44,6 +44,7 @@ const (
 	ActionImport   = "import"   // write the mail of an uploaded archive into the customer's mailboxes
 	ActionNotice   = "notice"   // put a message of the server into a mailbox (quota warning)
 	ActionExpunge  = "expunge"  // delete old mail out of Junk and Trash
+	ActionKick     = "kick"     // cut the open IMAP/POP3 connections of a mailbox
 	ActionShare    = "share"    // rights of a folder for another mailbox of the customer
 	ActionPing     = "ping"
 )

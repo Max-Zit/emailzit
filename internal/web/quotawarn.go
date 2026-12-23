@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/max-zit/emailzit/internal/mailhelper"
@@ -90,4 +91,13 @@ func quotaNotice(q store.QuotaCheck) (subject, body string) {
 	body = translate(q.Lang, "The mailbox %s uses %s of its %s.", q.Address, used, quota) + "\n\n" +
 		translate(q.Lang, "When it is full, new mail is refused and senders get it back. Delete old messages, empty Trash and Junk, or ask your provider for more space.") + "\n"
 	return subject, body
+}
+
+// Kick cuts the IMAP and POP3 connections a mailbox already holds.
+func (h *HelperMail) Kick(ctx context.Context, address string) error {
+	local, domain, ok := strings.Cut(address, "@")
+	if !ok {
+		return nil
+	}
+	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionKick, Local: local, Domain: domain})
 }

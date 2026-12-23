@@ -617,6 +617,11 @@ func (s *Server) apiCustomerStatus(status string) http.HandlerFunc {
 			storeAPIError(w, err)
 			return
 		}
+		if status != store.CustomerActive {
+			// suspended or terminated: the open connections go too, or the
+			// mail of a customer that was stopped keeps being read
+			s.cutCustomerSessions(r.Context(), c.ID)
+		}
 		s.apiAudit(r, "customer.status", "customer:"+c.ID, "%s → %s via API (%s)", c.Status, status, in.Reason)
 		c, _ = s.store.CustomerByID(r.Context(), c.ID)
 		writeJSON(w, http.StatusOK, s.toAPICustomer(r.Context(), c))

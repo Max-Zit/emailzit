@@ -118,6 +118,10 @@ type MailApplier interface {
 	// Share gives another mailbox of the same customer the rights of a
 	// folder ("" takes them away).
 	Share(ctx context.Context, owner, with, folder, rights string) error
+	// Kick cuts the IMAP and POP3 connections a mailbox already holds.
+	// Switching a mailbox off only stops the NEXT sign-in; somebody
+	// already connected keeps reading new mail until this is called.
+	Kick(ctx context.Context, address string) error
 }
 
 // New creates the server; settings are loaded from the database.

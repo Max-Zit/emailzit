@@ -120,7 +120,11 @@ func (s *Store) AuditEntries(ctx context.Context, f AuditFilter) ([]AuditEntry, 
 	}
 	cust := "%" + f.CustomerID + "%"
 	rows, err := s.db.Query(ctx, `SELECT id, at, username, ip, action, target, detail, prev_hash, hash, COALESCE(customer_id::text, '') FROM audit_log
-		WHERE ($1 = 0 OR id < $1) AND ($2 = '%%' OR username ILIKE $2 OR action ILIKE $2 OR target ILIKE $2 OR detail ILIKE $2 OR ip ILIKE $2)
+		-- $1::bigint, not a bare $1: the literal 0 would make PostgreSQL
+		-- read the parameter as int4 even though id is bigint, and a cursor
+		-- above 2^31 then failed to encode and answered 500 (found by ZAP
+		-- on 2026-12-23, fuzzing ?before= on the audit page).
+		WHERE ($1::bigint = 0 OR id < $1::bigint) AND ($2 = '%%' OR username ILIKE $2 OR action ILIKE $2 OR target ILIKE $2 OR detail ILIKE $2 OR ip ILIKE $2)
 		  AND ($4 = '' OR customer_id::text = $4 OR (customer_id IS NULL AND (target LIKE $5 OR detail LIKE $5)))
 		ORDER BY id DESC LIMIT $3`, f.Before, q, f.Limit, f.CustomerID, cust)
 	if err != nil {

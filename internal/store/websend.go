@@ -115,7 +115,11 @@ func (s *Store) CustomerCounts(ctx context.Context, l *HostZitLink) (map[string]
 		link = l.ID
 	}
 	rows, err := s.db.Query(ctx, `SELECT status, count(*) FROM customers c
-		WHERE $1 = 0 OR EXISTS (SELECT 1 FROM hostzit_link_customers lc WHERE lc.link_id = $1 AND lc.customer_id = c.id)
+		-- $1::bigint for the same reason as in AuditEntries: compared with
+		-- a bare 0 the parameter would be read as int4, and link ids are
+		-- bigint. It comes from our own rows here, so it never overflowed,
+		-- but the shape is the one that bit us.
+		WHERE $1::bigint = 0 OR EXISTS (SELECT 1 FROM hostzit_link_customers lc WHERE lc.link_id = $1::bigint AND lc.customer_id = c.id)
 		GROUP BY status`, link)
 	if err != nil {
 		return nil, err

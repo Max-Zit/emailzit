@@ -594,9 +594,17 @@ func TestRspamdIsNotOnLoopback(t *testing.T) {
 	}
 	for _, f := range files {
 		body := string(f.Content)
-		for _, bad := range []string{"127.0.0.1:11332", "127.0.0.1:11334", "secure_ip"} {
-			if strings.Contains(body, bad) {
-				t.Errorf("%s still carries %q: every local process reaches Rspamd again", f.Path, bad)
+		// only what the file SETS; the comments explain the history and
+		// name the old ports on purpose
+		settings := ""
+		for _, l := range strings.Split(body, "\n") {
+			if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") {
+				settings += t + "\n"
+			}
+		}
+		for _, bad := range []string{"bind_socket = \"127.0.0.1", "127.0.0.1:11332", "127.0.0.1:11334", "secure_ip"} {
+			if strings.Contains(settings, bad) {
+				t.Errorf("%s still sets %q: every local process reaches Rspamd again", f.Path, bad)
 			}
 		}
 		if f.Path == PostfixMain && !strings.Contains(body, "smtpd_milters = unix:") {

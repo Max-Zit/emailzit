@@ -132,3 +132,21 @@ func (s *Store) CustomerCounts(ctx context.Context, l *HostZitLink) (map[string]
 	}
 	return out, rows.Err()
 }
+
+// CustomerByMailUID finds the customer whose mail is delivered as that
+// user ID. Dovecot runs a Sieve auto-reply as it, so the submit socket
+// can tell whose mail is being sent from the user ID of the connecting
+// process - the same way it tells which hosting account a website is.
+//
+// The ID names a CUSTOMER, not a mailbox: every mailbox of a customer is
+// delivered as the same user (mda_users: 2000000 + c.number), because the
+// mail files belong to the customer. So it says whose mail this is, and
+// the address in the message still has to be checked against that
+// customer's own domains.
+func (s *Store) CustomerByMailUID(ctx context.Context, uid int) (customerID string, err error) {
+	err = s.db.QueryRow(ctx, `SELECT id::text FROM customers WHERE 2000000 + number = $1 AND status <> 'terminated'`, uid).Scan(&customerID)
+	if err != nil {
+		return "", notFound(err)
+	}
+	return customerID, nil
+}

@@ -259,3 +259,82 @@ func TestServerParallel(t *testing.T) {
 		t.Fatalf("%d messages (%d recipients) passed, limit 6 recipients", ok.Load(), ls.f.sent)
 	}
 }
+
+// The customer whose mail Dovecot runs an auto-reply as (uid 2000001).
+func (f *fakeStore) CustomerByMailUID(_ context.Context, uid int) (string, error) {
+	if uid != 2000001 {
+		return "", store.ErrNotFound
+	}
+	return "c", nil
+}
+
+func (f *fakeStore) SendLimitsFor(_ context.Context, address string) (*store.SendLimits, error) {
+	if address != "ana@acme.test" {
+		return nil, store.ErrNotFound
+	}
+	l := f.l
+	l.MailboxID, l.WebUID = "mb-ana", 0
+	l.SentHour, l.SentDay, l.CustomerHour, l.Blocked = f.sent, f.sent, f.sent, f.blocked
+	return &l, nil
+}
+
+func (s *lockedStore) CustomerByMailUID(ctx context.Context, uid int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.CustomerByMailUID(ctx, uid)
+}
+
+func (s *lockedStore) SendLimitsFor(ctx context.Context, address string) (*store.SendLimits, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.f.SendLimitsFor(ctx, address)
+}
+
+// TestMailboxSendsItsAutoReply: Dovecot runs a Sieve auto-reply as the
+// MAILBOX's own user and calls sendmail, which Postfix refuses to anybody
+// but root - so until 0.17 the out-of-office reply was written and never
+// sent, on every server, with nothing in any log to say so (proven on the
+// lab server on 2026-12-23: "User unknown(2000001) is not allowed to
+// submit mail"). The socket knows the mailbox by the same user ID it
+// already reads for a website, and a mailbox may send only as itself.
+func TestMailboxSendsItsAutoReply(t *testing.T) {
+	f := &fakeStore{l: store.SendLimits{CustomerID: "c", PerHour: 10, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}}
+	got := make(chan string, 10)
+	uid := 2000001
+	s := &Server{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		PeerUID:  func(net.Conn) (int, error) { return uid, nil },
+		Dial:     fakePostfix(got),
+		Hostname: func(context.Context) string { return "mail.acme.test" },
+		MaxBytes: func(context.Context) int64 { return 100000 },
+		Blocked:  func(int, string) {},
+	}
+	ctx := context.Background()
+	reply := "From: ana@acme.test\nTo: somebody@x.test\nSubject: out of office\n\nback on Monday\n.\n"
+	if _, err := s.process(ctx, uid, Request{Extract: true}, []byte(reply)); err != nil {
+		t.Fatalf("the mailbox could not send its own reply: %v", err)
+	}
+	// its own address with an extension is still its own
+	plus := "From: ana+shop@acme.test\nTo: somebody@x.test\nSubject: out of office\n\nback\n.\n"
+	if _, err := s.process(ctx, uid, Request{Extract: true}, []byte(plus)); err != nil {
+		t.Errorf("the mailbox may not send as its own plus address: %v", err)
+	}
+	// Every mailbox of a customer is delivered as the SAME user, so the
+	// user ID names the customer and the address decides the rest: a
+	// colleague of the same customer is allowed (its own auto-reply uses
+	// this path too), an address that is not a mailbox of this server is
+	// not, and neither is another customer's domain.
+	colleague := "From: sef@acme.test\nTo: somebody@x.test\nSubject: out of office\n\nhi\n.\n"
+	if _, err := s.process(ctx, uid, Request{Extract: true}, []byte(colleague)); err == nil {
+		t.Error("a colleague of the same customer could not send its own reply")
+	} else if !strings.Contains(err.Error(), "not a mailbox") {
+		t.Errorf("the refusal of an address that is no mailbox reads: %v", err)
+	}
+	foreign := "From: x@other.test\nTo: somebody@x.test\nSubject: hello\n\nhi\n.\n"
+	if _, err := s.process(ctx, uid, Request{Extract: true}, []byte(foreign)); err == nil {
+		t.Error("a customer's mail user sent as another customer's domain")
+	}
+	// a user ID that is neither a hosting account nor a mailbox
+	if _, err := s.process(ctx, 4242, Request{Extract: true}, []byte(reply)); err == nil {
+		t.Error("an unknown user ID was allowed to send")
+	}
+}

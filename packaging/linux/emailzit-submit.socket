@@ -5,11 +5,20 @@ Documentation=https://github.com/Max-Zit/emailzit
 [Socket]
 # systemd keeps this socket while the server restarts, so the bind mounts in
 # HostZit's account cages keep reaching it. Anyone who reaches it may
-# connect; the server takes mail only from registered hosting accounts
-# (checked by the user ID of the process) and applies their limits.
+# connect; the server takes mail only from registered hosting accounts and
+# from the server's own mailboxes (checked by the user ID of the process)
+# and applies their limits.
+#
+# The directory is 0751, not 0750: a mailbox user has to reach the socket
+# too, because Dovecot runs a Sieve auto-reply as the mailbox's own user
+# and that reply goes out through here (Postfix refuses its own sendmail
+# command to anybody but root). 0751 lets a process walk INTO the
+# directory without being able to list it, and the socket itself has
+# always been the thing anybody may connect to - the user ID check in the
+# server is the gate, not the file mode.
 ListenStream=/run/emailzit/submit.sock
 SocketMode=0666
-DirectoryMode=0750
+DirectoryMode=0751
 FileDescriptorName=submit
 Service=emailzit-server.service
 

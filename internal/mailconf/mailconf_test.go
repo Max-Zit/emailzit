@@ -547,3 +547,31 @@ func TestSubdomainIsNotTheParentDomain(t *testing.T) {
 		}
 	}
 }
+
+// TestAutoReplyHasAWayOut: Dovecot sends the Sieve auto-reply as the
+// mailbox's own user, and Postfix allows its sendmail command to root
+// only - so with the default path the reply is refused and lost without
+// a word. dovecot.conf has to name a way out that an unprivileged user
+// may really use (proven on a lab server on 2026-12-23).
+func TestAutoReplyHasAWayOut(t *testing.T) {
+	files, err := Render(Settings{Hostname: "mail.example.com", MaxMessageMB: 25, DBName: "emailzit",
+		CertFile: "/etc/emailzit/tls/mail.crt", KeyFile: "/etc/emailzit/tls/mail.key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dc, main string
+	for _, f := range files {
+		switch f.Path {
+		case DovecotConf:
+			dc = string(f.Content)
+		case PostfixMain:
+			main = string(f.Content)
+		}
+	}
+	if !strings.Contains(main, "authorized_submit_users = root") {
+		t.Fatal("main.cf no longer limits the sendmail command; this test watches the other half of that decision")
+	}
+	if !strings.Contains(dc, "sendmail_path = /usr/sbin/emailzit-sendmail") && !strings.Contains(dc, "submission_host") {
+		t.Error("dovecot.conf names no way out for the auto-reply: it would call Postfix's sendmail as the mailbox user and be refused")
+	}
+}

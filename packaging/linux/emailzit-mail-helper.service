@@ -11,7 +11,13 @@ ExecStart=/usr/bin/emailzit-server --mail-helper
 Restart=always
 RestartSec=5
 RuntimeDirectory=emailzit
-RuntimeDirectoryMode=0750
+# 0751, not 0750: a MAILBOX user has to reach the submit socket in here.
+# Dovecot runs a Sieve auto-reply as the mailbox's own user and that reply
+# goes out through the socket, because Postfix refuses its own sendmail
+# command to anybody but root. 0751 lets a process walk into the directory
+# without being able to list it; the socket is 0666 by design and the user
+# ID check in the server is the gate.
+RuntimeDirectoryMode=0751
 # keeps /run/emailzit (and the submit socket systemd holds there) when the
 # helper restarts
 RuntimeDirectoryPreserve=yes

@@ -26,6 +26,12 @@ type Store interface {
 	LogWebRefused(ctx context.Context, uid int, reason string) (int, error)
 	// BlockWebSending blocks the account; true = it was not blocked before.
 	BlockWebSending(ctx context.Context, uid int) (bool, error)
+	// CustomerByMailUID names the customer whose mail is delivered as that
+	// user ID; Dovecot runs a Sieve auto-reply as it. It is the CUSTOMER,
+	// not one mailbox: every mailbox of a customer shares that user.
+	CustomerByMailUID(ctx context.Context, uid int) (string, error)
+	// SendLimitsFor are the limits of one mailbox of that customer.
+	SendLimitsFor(ctx context.Context, address string) (*store.SendLimits, error)
 }
 
 // AbuseThreshold is how many refused attempts within an hour block a
@@ -118,6 +124,23 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 	}
 	mark := pend.Mark() // before the counts are read
 	l, err := s.Store.WebSendLimits(ctx, uid)
+	// A mailbox sends through here too: Dovecot runs a Sieve auto-reply as
+	// the mailbox's own user, and Postfix refuses the sendmail command to
+	// anybody but root - so until 0.17 the out-of-office reply was written
+	// and never sent, on every server, silently. The mailbox is known by
+	// the same user ID the socket already reads, and may send only as
+	// itself, with its own limits.
+	// ofCustomer is set when the caller is a customer's mail user rather
+	// than a hosting account. The limits then belong to the mailbox named
+	// in the message, which is checked against this customer below.
+	ofCustomer := ""
+	if errors.Is(err, store.ErrNotFound) {
+		if cid, cErr := s.Store.CustomerByMailUID(ctx, uid); cErr == nil {
+			ofCustomer = cid
+			err = nil
+			l = &store.SendLimits{CustomerID: cid}
+		}
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		s.Log.Warn("submit: unknown user", "uid", uid)
 		return "", refuse("user ID %d may not send mail through EmailZit (not a hosting account of a customer)", uid)
@@ -132,13 +155,31 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 	if err != nil {
 		return "", err
 	}
-	// the website sends only as the customer's own domains
+	// Both a website and a customer's own mail user send only as an
+	// address of that customer's verified domains.
 	allowed := func(a string) bool {
 		ok, err := s.Store.CustomerSendDomain(ctx, l.CustomerID, domainOf(a))
 		return err == nil && ok
 	}
 	if !allowed(p.from) {
+		if ofCustomer != "" {
+			return "", refuse("%s is not an address of this customer's mail domains", p.from)
+		}
 		return "", s.limit(ctx, l, "foreign sender", refuse("the From address %s is not in one of your verified mail domains", p.from))
+	}
+	// For a customer's mail user the limits are the sending mailbox's own
+	// (an auto-reply that runs away is then stopped like any other mail).
+	// The From has just been checked against this customer, so the address
+	// decides which limits apply, not the caller's word.
+	if ofCustomer != "" {
+		ml, mErr := s.Store.SendLimitsFor(ctx, stripExtension(p.from))
+		if mErr != nil || ml.CustomerID != ofCustomer {
+			return "", refuse("%s is not a mailbox of this server", p.from)
+		}
+		l = ml
+		if l.Blocked {
+			return "", refuse("sending from this mailbox is blocked; contact your provider")
+		}
 	}
 	sender := p.from
 	if req.Sender != "" && validAddr(req.Sender) && allowed(req.Sender) {
@@ -299,4 +340,17 @@ func smtpErr(err error) error {
 
 func ascii(b []byte) bool {
 	return bytes.IndexFunc(b, func(r rune) bool { return r >= 0x80 }) < 0
+}
+
+// stripExtension removes a "+extension" from the local part, the way
+// Postfix's recipient_delimiter does.
+func stripExtension(addr string) string {
+	local, domain, ok := strings.Cut(addr, "@")
+	if !ok {
+		return addr
+	}
+	if base, _, found := strings.Cut(local, "+"); found && base != "" {
+		return base + "@" + domain
+	}
+	return addr
 }

@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/max-zit/emailzit/internal/store"
@@ -33,9 +34,10 @@ func (s *Server) handleDomainClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditFor(r, customerID, actorOf(r), "domain.claim", "domain:"+c.Name,
 		"a claim to the parked name %s was started", c.Name)
-	s.redirect(w, r, "/domains?claim="+c.Name,
-		"Add the TXT record _emailzit."+c.Name+" with the value emailzit-verify="+c.Token+
-			" and then press Prove it. The name moves to this customer once the record is there.")
+	// The record itself is shown on the page, not in this message: a
+	// message is carried in a cookie and cut at 300 characters, which
+	// would cut the token in half.
+	s.redirect(w, r, "/domains?claim="+c.Name+claimCustomer(r), "The claim is open: publish the record shown and press Prove it.")
 }
 
 // handleDomainTakeOver moves the name when the record is really published.
@@ -94,4 +96,13 @@ func actorOf(r *http.Request) string {
 		return u.Username
 	}
 	return "staff"
+}
+
+// claimCustomer keeps staff on the same customer when the page is opened
+// again, so the claim they just made is the one shown.
+func claimCustomer(r *http.Request) string {
+	if c := r.FormValue("customer"); c != "" {
+		return "&customer=" + url.QueryEscape(c)
+	}
+	return ""
 }

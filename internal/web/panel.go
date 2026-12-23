@@ -586,11 +586,25 @@ type domainsData struct {
 	List      []*store.Domain
 	Customers []*store.Customer // staff: whom a new domain belongs to
 	Customer  string            // staff: filter
+	// Claim is a claim to a name somebody else parked, shown with the
+	// record to publish. It is on the PAGE and not in a message, because
+	// a message is carried in a cookie and cut at 300 characters - which
+	// would cut the token in half and leave nothing anybody can use.
+	Claim *store.Claim
 }
 
 func (s *Server) handleDomains(w http.ResponseWriter, r *http.Request) {
 	sc := scopeOf(r)
 	d := &domainsData{Customer: r.FormValue("customer")}
+	if name := r.FormValue("claim"); name != "" {
+		whose := sc.CustomerID
+		if !sc.IsCustomer() {
+			whose = r.FormValue("customer")
+		}
+		if c, err := s.store.ClaimOf(r.Context(), whose, name); err == nil {
+			d.Claim = c
+		}
+	}
 	var err error
 	if d.List, err = s.store.Domains(r.Context(), sc, d.Customer); err == nil && !sc.IsCustomer() {
 		d.Customers, err = s.store.Customers(r.Context(), store.CustomerFilter{Status: store.CustomerActive, Limit: 500})

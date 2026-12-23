@@ -27,6 +27,13 @@
     {{if .User.IsStaff}}<label class="check"><input type="checkbox" name="verified" value="1">{{.T "Verified (I checked that the domain belongs to the customer)"}}</label>{{else}}<p class="small muted">{{.T "After adding it, you prove that the domain is yours with a DNS record; then it receives mail."}}</p>{{end}}
     <div><button class="primary">{{template "icon" "plus"}}{{.T "Add domain"}}</button></div>
   </form>
+  {{if .Data.Claim}}
+  <div class="notice mt">
+    <p><b>{{.T "Publish this record, then press Prove it"}}</b></p>
+    <p><code>_emailzit.{{.Data.Claim.Name}}</code> TXT <code>emailzit-verify={{.Data.Claim.Token}}</code></p>
+    <p class="small muted">{{.T "The name moves to this customer as soon as the record is visible. It carries no mail today: a domain that is not verified receives none."}}</p>
+  </div>
+  {{end}}
   <form method="post" action="/domains/claim" class="stack mt">
     <p class="small muted">{{.T "Is the name you want already on this server, added by somebody who never proved it? Claim it: you publish a TXT record and the name moves to you. A domain that is not verified carries no mail, so nothing of anybody's is interrupted."}}</p>
     <div class="cols">

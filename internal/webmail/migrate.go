@@ -201,7 +201,7 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 		var budget int64
 		n := 0
 		for n < len(plan) && (n == 0 || budget+plan[n].size <= maxHeldBytes) {
-			set.AddNum(plan[n].seq)
+			set.AddNum(plan[n].uid)
 			budget += plan[n].size
 			n++
 		}
@@ -210,7 +210,7 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 		ch := make(chan *imap.Message, 4)
 		done := make(chan error, 1)
 		go func() {
-			done <- old.Fetch(set, []imap.FetchItem{imap.FetchFlags, imap.FetchInternalDate, section.FetchItem()}, ch)
+			done <- old.UidFetch(set, []imap.FetchItem{imap.FetchFlags, imap.FetchInternalDate, section.FetchItem()}, ch)
 		}()
 		var appendErr error
 		for m := range ch {
@@ -250,10 +250,16 @@ func (s *Session) copyFolder(ctx context.Context, old *client.Client, from, to s
 	return copied, skipped, nil
 }
 
-// planned is one message worth fetching: where it is and how big the
-// other server says it is.
+// planned is one message worth fetching: its UID and how big the other
+// server says it is.
+//
+// The UID, not the sequence number: the two passes are separated in
+// time, and the user's own mail program may delete a message from the
+// old mailbox in between - every sequence number after it then shifts by
+// one and the second pass would fetch the WRONG messages. A UID never
+// means another message.
 type planned struct {
-	seq  uint32
+	uid  uint32
 	size int64
 }
 
@@ -274,7 +280,7 @@ func (s *Session) planFolder(ctx context.Context, old *client.Client, messages u
 		ch := make(chan *imap.Message, 64)
 		done := make(chan error, 1)
 		go func() {
-			done <- old.Fetch(set, []imap.FetchItem{imap.FetchEnvelope, imap.FetchRFC822Size}, ch)
+			done <- old.Fetch(set, []imap.FetchItem{imap.FetchEnvelope, imap.FetchRFC822Size, imap.FetchUid}, ch)
 		}()
 		for m := range ch {
 			id := msgKey(m)
@@ -289,7 +295,12 @@ func (s *Session) planFolder(ctx context.Context, old *client.Client, messages u
 			if id != "" {
 				have[id] = true
 			}
-			out = append(out, planned{seq: m.SeqNum, size: int64(m.Size)})
+			if m.Uid == 0 {
+				// without a UID the message cannot be fetched again safely
+				skipped++
+				continue
+			}
+			out = append(out, planned{uid: m.Uid, size: int64(m.Size)})
 		}
 		if err := <-done; err != nil {
 			return nil, skipped, err

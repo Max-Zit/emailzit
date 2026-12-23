@@ -212,6 +212,17 @@ func TestImportAsksForSizesBeforeBodies(t *testing.T) {
 	if !sawSize {
 		t.Errorf("the planning pass did not ask for the sizes: %v", f.commands())
 	}
+	// It also has to ask for the UID: the bodies are fetched in a second
+	// pass, and a sequence number can mean another message by then.
+	sawUID := false
+	for _, c := range f.commands() {
+		if u := strings.ToUpper(c); strings.Contains(u, "FETCH") && strings.Contains(u, "UID") {
+			sawUID = true
+		}
+	}
+	if !sawUID {
+		t.Errorf("the planning pass did not ask for the UIDs: %v", f.commands())
+	}
 	if sawBody {
 		t.Errorf("the planning pass asked for a body; a message over the limit would be read into memory: %v", f.commands())
 	}

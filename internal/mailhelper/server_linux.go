@@ -279,6 +279,8 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 			if err := os.MkdirAll(dir, 0o750); err != nil {
 				return err
 			}
+			// #nosec G302 -- 0750 is the point: Rspamd owns it and Postfix
+			// (the group) has to walk in; tighter would stop the milter
 			if err := os.Chmod(dir, 0o750); err != nil {
 				return err
 			}

@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -621,9 +620,16 @@ func (s *Server) handleHostZitScope(w http.ResponseWriter, r *http.Request) {
 // submit socket. So only a HostZit on the same server may set them
 // (INTEGRATION.md point 6); a HostZit on another server could otherwise
 // claim the IDs of the local accounts for its own customer and send their
-// websites' mail under that customer (review of 2026-12-24, E-R4).
+// websites' mail under that customer (review of 2026-12-24, E-R4). The
+// call proves it by its address (loopback, an address of this machine) or,
+// behind 1:1 NAT, by the key of HostZit's local socket (localproof.go).
 func (s *Server) apiWebUIDs(w http.ResponseWriter, r *http.Request) {
-	if !s.sameMachine(r) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		apiError(w, http.StatusBadRequest, "invalid", "the body cannot be read", "")
+		return
+	}
+	if !s.sameMachine(r) && !s.localProofOK(r, body) {
 		s.log.Warn("web-uids refused: the call does not come from this server", "ip", clientIP(r))
 		apiError(w, http.StatusForbidden, "forbidden", "hosting user IDs are taken only from a HostZit on this server", "")
 		return
@@ -635,6 +641,7 @@ func (s *Server) apiWebUIDs(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		UIDs []int `json:"uids"`
 	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	if !decodeJSON(w, r, &in) {
 		return
 	}
@@ -840,21 +847,22 @@ func (s *Server) HostZitAddresses(ctx context.Context) []string {
 	return out
 }
 
-// sameMachine reports whether a call comes from this server itself: over
-// loopback, or from the very address it came in on (a program on this
-// machine that calls the public name or address of the server). A packet
-// from another machine cannot carry one of our own addresses through a TCP
-// handshake, and the panel has no proxy in front of its API, so the direct
-// peer is the caller. The interfaces of the machine are asked as well, when
-// the service may (a call to one address of the server from another one).
+// sameMachine reports whether a call comes from this server itself by its
+// address alone: over loopback, or from the very address it came in on (a
+// program on this machine that calls an address of the server that is on
+// one of its interfaces). A packet from another machine cannot carry one
+// of our own addresses through a TCP handshake, and the panel has no proxy
+// in front of its API, so the direct peer is the caller. The interfaces of
+// the machine are asked as well, when the service may (a call to one
+// address of the server from another one).
 //
-// Behind 1:1 NAT the public address is on no interface of the machine: a
-// HostZit on this server that calls the public name comes back through
-// the router's hairpin with the PUBLIC address as its source. So the
-// server's own public addresses count too - the same ones ACME checks the
-// names against (publicAddrsAll) and the addresses the mail host name
-// resolves to, which is this server by definition. A HostZit on another
-// machine still has an address of its own and stays refused.
+// The PUBLIC addresses of the server are no such proof (review of
+// 2026-12-24): the addresses the mail host name resolves to can be another
+// machine's when a linked HostZit on another server holds that zone, and
+// two machines behind one NAT address share it. Behind 1:1 NAT the HostZit
+// on this server comes back through the router with the public address,
+// so there it proves itself with the key of its local socket instead
+// (localProofOK).
 func (s *Server) sameMachine(r *http.Request) bool {
 	peer, ok := netacl.AddrOf(r.RemoteAddr)
 	if !ok {
@@ -875,36 +883,7 @@ func (s *Server) sameMachine(r *http.Request) bool {
 			}
 		}
 	}
-	return slices.Contains(s.ownPublicAddrs(r.Context()), peer)
-}
-
-// ownPublicAddrs are the public addresses of this server: those of its
-// interfaces and those its mail host name resolves to (1:1 NAT).
-func (s *Server) ownPublicAddrs(ctx context.Context) []netip.Addr {
-	mine := publicAddrsAll()
-	if s.acme.Mine != nil {
-		mine = s.acme.Mine()
-	}
-	host := strings.ToLower(s.MailConfig(ctx).Hostname)
-	if host == "" {
-		return mine
-	}
-	lookup := s.acme.Lookup
-	if lookup == nil {
-		lookup = func(ctx context.Context, n string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", n)
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if ips, err := lookup(ctx, host); err == nil {
-		for _, ip := range ips {
-			if ip = ip.Unmap(); ip.IsGlobalUnicast() && !ip.IsPrivate() {
-				mine = append(mine, ip)
-			}
-		}
-	}
-	return mine
+	return false
 }
 
 // linkHTTPS tells whether a link's address is https (the only kind the

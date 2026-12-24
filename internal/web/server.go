@@ -91,6 +91,8 @@ type Server struct {
 	backups    backupRunner
 	// acme runs the automatic certificate (Let's Encrypt)
 	acme acmeState
+	// localKey is the key of the HostZit on this server (localproof.go)
+	localKey localKeyCache
 	// PublicWeb is the -public-web mode ("auto" or "off"): who answers on port 80.
 	PublicWeb string
 	// routes lists the protected routes and who may use them (the role test)

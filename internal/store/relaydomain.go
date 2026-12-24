@@ -98,7 +98,11 @@ func (s *Store) PruneRelayDomainProofs(ctx context.Context, before time.Time) er
 // DeleteRelayDomainProofsOfLink forgets every proof of one link: the link
 // now points at another server, which has shown nothing yet.
 func (s *Store) DeleteRelayDomainProofsOfLink(ctx context.Context, linkID int64) error {
-	_, err := s.db.Exec(ctx, `DELETE FROM relay_domains WHERE link_id=$1`, linkID)
+	if _, err := s.db.Exec(ctx, `DELETE FROM relay_domains WHERE link_id=$1`, linkID); err != nil {
+		return err
+	}
+	// another server behind the link: what the old one named is not its word
+	_, err := s.db.Exec(ctx, `DELETE FROM hostzit_named_customers WHERE link_id=$1`, linkID)
 	return err
 }
 
@@ -110,9 +114,22 @@ func (s *Store) CustomerNamedByOtherLink(ctx context.Context, customerID string,
 		return false
 	}
 	var named bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM relay_domains WHERE hz_customer=$1 AND link_id <> $2)`,
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hostzit_named_customers WHERE customer_id=$1 AND link_id <> $2)
+			OR EXISTS (SELECT 1 FROM relay_domains WHERE hz_customer=$1 AND link_id <> $2)`,
 		strings.ToLower(strings.TrimSpace(customerID)), linkID).Scan(&named); err != nil {
 		return true // cannot tell: the UUID is not taken on trust
 	}
 	return named
+}
+
+// NoteNamedCustomer records that a link named this UUID as the customer of
+// one of its websites (CustomerNamedByOtherLink). The first time is kept;
+// the row lives as long as the link does.
+func (s *Store) NoteNamedCustomer(ctx context.Context, linkID int64, customerID string) error {
+	id := strings.ToLower(strings.TrimSpace(customerID))
+	if id == "" || len(id) > 64 {
+		return nil
+	}
+	_, err := s.db.Exec(ctx, `INSERT INTO hostzit_named_customers(customer_id, link_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, id, linkID)
+	return err
 }

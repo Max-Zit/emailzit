@@ -48,6 +48,9 @@ type Server struct {
 	hosted hostedCache
 	// linkTransports are the HTTP transports of the HostZit links.
 	linkTransports linkTransports
+	// linkRedirects are the redirects the HostZit links answered with last
+	// (shown on the page: a link follows none).
+	linkRedirects linkRedirects
 	// testMail remembers when a domain last sent a test message (one a
 	// minute, so the page cannot be used to send more).
 	testMail struct {

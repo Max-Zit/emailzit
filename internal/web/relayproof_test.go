@@ -174,3 +174,63 @@ func TestRelayLoginOnlyFromTheAddressesOfTheLink(t *testing.T) {
 		t.Error("a login without a link may be used")
 	}
 }
+
+// A known customer's website domain whose DNS is NOT on that HostZit
+// (Cloudflare): HostZit answers the proof with 404. The mail waits (451)
+// like any record that is not visible yet, is refused after the grace,
+// and passes once the record is set by hand at the domain's DNS - with
+// the value EmailZit keeps for the link.
+func TestWebsiteDomainWithDNSElsewhere(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	now := time.Now()
+	s.SetClock(func() time.Time { return now })
+	p := reviewPackage(t, st)
+	c, err := st.CreateCustomer(ctx, store.NewCustomer{Name: "Shop", PackageID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hz := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/dns/zones/") {
+			http.Error(w, `{"error":"not_found"}`, http.StatusNotFound) // the zone is not here
+			return
+		}
+		_, _ = io.WriteString(w, `{"domain":"shop.test","customer_id":"`+c.ID+`","status":"active"}`)
+	}))
+	defer hz.Close()
+	link := &store.HostZitLink{URL: hz.URL, Token: st.SealSecret("hostzit.token", "hzt_cf"), Insecure: true, ScopeAll: true}
+	if err := st.SaveHostZitLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	var byHand string
+	s.PublicTXT = func(_ context.Context, _, name string) ([]string, error) {
+		if name == "_emailzit.shop.test" && byHand != "" {
+			return []string{byHand}, nil
+		}
+		return nil, &net.DNSError{Err: "no such host", IsNotFound: true}
+	}
+	if _, ok, wait := s.HostedDomain(ctx, link.ID, "shop.test"); ok || wait != submit.WaitingForDNS {
+		t.Fatalf("right after the upgrade: ok=%v wait=%v, want 451", ok, wait)
+	}
+	// the customer HostZit named is recorded for good (E-R9)
+	if !st.CustomerNamedByOtherLink(ctx, c.ID, link.ID+1000) || st.CustomerNamedByOtherLink(ctx, c.ID, link.ID) {
+		t.Fatal("the customer named by the link was not recorded for that link")
+	}
+	now = now.Add(relayProofGrace + time.Minute)
+	s.ForgetHostedDomains()
+	if _, ok, wait := s.HostedDomain(ctx, link.ID, "shop.test"); ok || wait != submit.NotWaiting {
+		t.Fatalf("after the grace: ok=%v wait=%v, want 550", ok, wait)
+	}
+	// the value is kept for the link (Settings -> HostZit shows it), and
+	// set by hand at the DNS provider it proves the domain
+	list, err := st.RelayDomainsOfLink(ctx, link.ID, 10)
+	if err != nil || len(list) != 1 || list[0].Domain != "shop.test" {
+		t.Fatalf("the record to set by hand is not listed: %+v %v", list, err)
+	}
+	byHand = relayProofPrefix + list[0].Token
+	now = now.Add(relayProofRetry + time.Minute)
+	s.ForgetHostedDomains()
+	if cust, ok, wait := s.HostedDomain(ctx, link.ID, "shop.test"); !ok || cust != c.ID || wait != submit.NotWaiting {
+		t.Fatalf("the record set by hand: %q %v %v", cust, ok, wait)
+	}
+}

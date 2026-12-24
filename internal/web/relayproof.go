@@ -86,8 +86,13 @@ func (s *Server) relayProven(ctx context.Context, l *store.HostZitLink, domain, 
 		s.saveProof(ctx, p)
 		return false, submit.WaitingForHostZit
 	case st == http.StatusNotFound:
-		s.saveProof(ctx, p) // that HostZit does not hold the zone
-		return false, submit.NotWaiting
+		// That HostZit does not hold the zone: the DNS of the domain is
+		// elsewhere (Cloudflare, the registrar). The record can still be
+		// set there by hand - the value is in the request HostZit just
+		// got and under the link on Settings -> HostZit - so it is looked
+		// up all the same, with the same grace as a record that is not
+		// visible yet: 451 first, 550 after relayProofGrace.
+		s.log.Info("the HostZit of a link does not hold the zone of a website domain; looking for the record set by hand", "hostzit", l.URL, "domain", domain)
 	case st >= 300:
 		s.log.Warn("HostZit refused the proof of a relay domain", "hostzit", l.URL, "domain", domain,
 			"status", st, "message", apiMessage(resp))

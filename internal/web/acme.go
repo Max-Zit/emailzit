@@ -307,7 +307,9 @@ func acmeDue(a ACMESettings, cur *x509.Certificate, want []string, now time.Time
 		// a day (a name that comes and goes, or one the authority keeps
 		// refusing, must not cost an order every hour); names that are
 		// only gone are dropped at once. "Fetch now" does not wait.
-		if namesAdded(cur.DNSNames, want) && !a.LastOK.IsZero() && now.Sub(a.LastOK) < acmeAddedEvery {
+		// The mail host itself (want[0]) is never held back: a renamed
+		// server must not run a day on a certificate for another name.
+		if namesAdded(cur.DNSNames, want) && !namesAdded(cur.DNSNames, want[:1]) && !a.LastOK.IsZero() && now.Sub(a.LastOK) < acmeAddedEvery {
 			return false, ""
 		}
 		return true, "the names changed"

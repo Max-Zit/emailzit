@@ -85,8 +85,8 @@ func TestOneClickSignIn(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, resp.Header.Get("Location"), string(b)
 	}
-	if code, loc, _ := get(link); code != http.StatusSeeOther || loc != "/" {
-		t.Fatalf("link: %d %s", code, loc)
+	if code, _, body := get(link); code != http.StatusOK || bounceTarget(body) != "/" {
+		t.Fatalf("link: %d %s", code, body)
 	}
 	if code, loc, _ := get("/"); code != http.StatusOK {
 		t.Fatalf("one-click session sent to %d %s", code, loc)

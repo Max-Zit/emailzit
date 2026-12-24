@@ -799,7 +799,9 @@ func (s *Server) handleSSO(w http.ResponseWriter, r *http.Request) {
 	}
 	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Via: store.ViaSSO}
 	if s.finishLogin(w, r, x, u, "one-time link") {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		// HostZit's link comes from another site: a 303 would arrive
+		// without the Strict session cookie and land on the sign-in page
+		s.bounce(w, r, "/")
 	}
 }
 

@@ -2,12 +2,15 @@ package web
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -296,6 +299,14 @@ func TestWebUIDsOnlyFromThisServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// no real DNS in the test: the mail host resolves to the NAT address
+	s.acme.Mine = func() []netip.Addr { return nil }
+	s.acme.Lookup = func(_ context.Context, n string) ([]netip.Addr, error) {
+		if n == "mail.example.net" {
+			return []netip.Addr{netip.MustParseAddr("198.51.100.20")}, nil
+		}
+		return nil, errors.New("no such host")
+	}
 	remote, _, _ := pairWith(t, s, "https://far.example.net:8442", "far", "203.0.113.7")
 	local, _, _ := pairWith(t, s, "https://213.136.66.211:8442", "here", "213.136.66.211")
 	h := s.Handler()
@@ -321,6 +332,17 @@ func TestWebUIDsOnlyFromThisServer(t *testing.T) {
 	}
 	if u, _ := st.WebUIDs(ctx, c.ID); len(u) != 1 || u[0] != 1000077 {
 		t.Fatalf("uids %v", u)
+	}
+	// behind 1:1 NAT a HostZit on this server calls the public name and
+	// comes back through the router with the public address (on no
+	// interface, but the address of the mail host name)
+	nat, _, _ := pairWith(t, s, "https://198.51.100.20:8442", "nat", "198.51.100.20")
+	if code := put(nat, "198.51.100.20"); code != http.StatusOK {
+		t.Fatalf("the HostZit behind 1:1 NAT was refused: %d", code)
+	}
+	// the remote one stays refused
+	if code := put(remote, "203.0.113.7"); code != http.StatusForbidden {
+		t.Fatalf("a remote HostZit passed: %d", code)
 	}
 }
 
@@ -535,6 +557,21 @@ func TestAssignedLinkCannotTakeAnotherLinksCustomer(t *testing.T) {
 	if code, m := create(clientTok, taken); code != http.StatusConflict {
 		t.Fatalf("the client's HostZit took the main HostZit's customer: %d %v", code, m)
 	}
+	// the fact outlives the proof rows: they are pruned after 30 quiet
+	// days, what a link named is kept as long as the link
+	later := "6f1d0e8a-3333-4000-8000-000000000003"
+	if err := st.SaveRelayDomainProof(ctx, &store.RelayDomain{Domain: "old.test", LinkID: mainLink.ID, Token: "t", HZCustomer: later, CheckedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.NoteNamedCustomer(ctx, mainLink.ID, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PruneRelayDomainProofs(ctx, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if code, m := create(clientTok, later); code != http.StatusConflict {
+		t.Fatalf("a UUID named before the proof rows were pruned: %d %v", code, m)
+	}
 	// a UUID nobody knows: created, the client's alone
 	fresh := "6f1d0e8a-2222-4000-8000-000000000002"
 	if code, m := create(clientTok, fresh); code != http.StatusCreated {
@@ -587,3 +624,60 @@ func TestPairingLimiterIsPerAddress(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// The daily wait for added names never holds back the mail host itself:
+// a server whose host name changed gets a certificate for it at once.
+func TestACMEDueMailHostNotHeldBack(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	cur := &x509.Certificate{DNSNames: []string{"mail.old.test", "a.test"}, NotAfter: now.Add(60 * 24 * time.Hour)}
+	cur.Issuer.CommonName, cur.Subject.CommonName = "Test CA", "mail.old.test"
+	a := ACMESettings{On: true, Agreed: true, LastOK: now.Add(-time.Hour)}
+	if due, _ := acmeDue(a, cur, []string{"mail.old.test", "a.test", "b.test"}, now); due {
+		t.Fatal("an added domain name did not wait for the day")
+	}
+	if due, why := acmeDue(a, cur, []string{"mail.new.test", "a.test"}, now); !due || why != "the names changed" {
+		t.Fatalf("a new mail host name waited: %v %q", due, why)
+	}
+}
+
+// E-R5: a redirect is shown on the HostZit page (a link follows none, so
+// the call failed), a link with an http:// address sends nothing, and
+// such an address is refused when it is saved.
+func TestHostZitRedirectAndPlainHTTPShown(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	hz := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://elsewhere.example.net/api", http.StatusMovedPermanently)
+	}))
+	defer hz.Close()
+	link := &store.HostZitLink{URL: hz.URL, Token: st.SealSecret("hostzit.token", "hzt_secret_value"), Insecure: true, ScopeAll: true}
+	if err := st.SaveHostZitLink(ctx, link); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := s.hostzitCall(ctx, link, http.MethodGet, "/api/v1/zit/info", nil); code != http.StatusMovedPermanently {
+		t.Fatalf("answer %d", code)
+	}
+	d := s.hostzitPage(ctx)
+	if len(d.Links) != 1 || d.Links[0].Redirect == nil || d.Links[0].Redirect.Status != 301 || d.Links[0].Redirect.Location != "https://elsewhere.example.net/api" {
+		t.Fatalf("the redirect is not on the page: %+v", d.Links)
+	}
+	// a link saved with http:// before that was refused: no call at all
+	var calls atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
+	defer plain.Close()
+	old := &store.HostZitLink{URL: plain.URL, Token: st.SealSecret("hostzit.token", "hzt_plain"), ScopeAll: true}
+	if err := st.SaveHostZitLink(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.hostzitCall(ctx, old, http.MethodGet, "/api/v1/zit/info", nil); err == nil || calls.Load() != 0 {
+		t.Fatalf("a link with an http address was called: %v, %d calls", err, calls.Load())
+	}
+	for _, v := range s.hostzitPage(ctx).Links {
+		if v.L.ID == old.ID && !v.PlainHTTP {
+			t.Fatal("the http address is not flagged on the page")
+		}
+	}
+	if _, err := validLinkURL("http://hz.example.net:8442"); err == nil || !strings.Contains(err.Error(), "plain text") {
+		t.Fatalf("an http address: %v", err)
+	}
+}

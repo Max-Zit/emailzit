@@ -158,3 +158,39 @@ func TestSharesGoingAway(t *testing.T) {
 		t.Error("a mailbox and a domain at once were accepted")
 	}
 }
+
+// Fanout counts an alias of this server as the distinct addresses it
+// reaches, aliases of aliases included, loops and the mailbox's own copy
+// handled, an extension stripped the way Postfix does; a mailbox or a
+// foreign address is one, and an alias of an unverified domain is not
+// expanded by Postfix and so counts once too.
+func TestFanout(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	scopeA := Scope{CustomerID: f.a.ID}
+	mk := func(local string, dest ...string) {
+		t.Helper()
+		if _, err := f.st.CreateAlias(ctx, scopeA, f.da.ID, local, dest, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("team", "x1@ext.test", "x2@ext.test", "x3@ext.test", f.ana.Address)
+	mk("all", "team@a.test", "x3@ext.test", "y1@ext.test")
+	cases := map[string]int{
+		f.ana.Address:      1,
+		"nobody@ext.test":  1,
+		"team@a.test":      4,
+		"TEAM+news@a.test": 4,
+		"all@a.test":       5, // x1 x2 x3 ana y1: the repeated x3 counts once
+	}
+	for addr, want := range cases {
+		got, err := f.st.Fanout(ctx, []string{addr})
+		must(t, err)
+		if got != want {
+			t.Errorf("%s counts %d, want %d", addr, got, want)
+		}
+	}
+	if got, _ := f.st.Fanout(ctx, []string{"team@a.test", "nobody@ext.test"}); got != 5 {
+		t.Errorf("two recipients count %d", got)
+	}
+}

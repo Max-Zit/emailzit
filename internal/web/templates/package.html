@@ -23,6 +23,7 @@
       <label>{{.T "Messages per day (per mailbox)"}}<input type="number" name="send_per_day" value="{{$p.SendPerDay}}" min="0" required></label>
     </div>
     <p class="muted small">{{.T "The sending limits protect the reputation of the server's address: a mailbox whose password was stolen cannot send thousands of spam messages. Messages over the limit wait in the queue and are sent later."}}</p>
+    <p class="muted small">{{.T "Every recipient counts, and an alias or forwarder of this server counts as every address it leads to: an alias with forty addresses uses forty of the hour."}}</p>
   </section>
   <section class="panel">
     <h2>{{template "icon" "customers"}}{{.T "The customer"}}</h2>

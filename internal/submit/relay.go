@@ -155,6 +155,7 @@ type relaySession struct {
 	lim     *store.SendLimits
 	hold    *sendcount.Hold // the recipients taken, until the message is logged
 	rcpts   []string
+	weight  int // what the recipients taken count for (aliases expanded)
 }
 
 func (z *relaySession) run() {
@@ -243,7 +244,7 @@ func (z *relaySession) say(code int, text string) error {
 func (z *relaySession) reset() {
 	z.hold.Release()
 	z.hold = nil
-	z.from, z.cust, z.unknown, z.lim, z.rcpts = "", "", false, nil, nil
+	z.from, z.cust, z.unknown, z.lim, z.rcpts, z.weight = "", "", false, nil, nil, 0
 }
 
 func (z *relaySession) hello(ehlo bool) error {
@@ -499,18 +500,21 @@ func (z *relaySession) rcpt(arg string) error {
 	if n > relayMaxRcpts {
 		return z.say(452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", relayMaxRcpts))
 	}
-	if code, text := z.overLimit(n); code != 0 {
+	w := fanout(z.ctx, z.s.Store, z.s.Log, []string{addr})
+	if code, text := z.overLimit(n, z.weight+w); code != 0 {
 		return z.say(code, text)
 	}
 	z.rcpts = append(z.rcpts, addr)
+	z.weight += w
 	return z.say(250, "2.1.5 Ok")
 }
 
 // overLimit checks the package limits for n recipients; code 0 = within
 // the limits. The counts are read afresh each time, and what parallel
 // sessions let through but have not logged yet is added from the holds;
-// the session's hold is then set to n.
-func (z *relaySession) overLimit(n int) (int, string) {
+// the session's hold is then set to n (weight, the recipients with the
+// aliases of this server expanded, for a known customer).
+func (z *relaySession) overLimit(n, weight int) (int, string) {
 	pend := z.s.Pending
 	if pend == nil {
 		pend = sendcount.Shared
@@ -549,8 +553,11 @@ func (z *relaySession) overLimit(n int) (int, string) {
 	if n > l.RcptPerMsg {
 		return 452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg)
 	}
-	if !z.hold.Set(mark, n, func(o map[string]int) bool {
-		return l.CustomerPerHour < 0 || l.CustomerHour+o[sendcount.Customer(z.cust)]+n <= l.CustomerPerHour
+	// the customer's limit counts an alias of this server as every address
+	// it leads to (weight); a domain without a customer keeps its own
+	// envelope count above, which is what relay_log holds
+	if !z.hold.Set(mark, weight, func(o map[string]int) bool {
+		return l.CustomerPerHour < 0 || l.CustomerHour+o[sendcount.Customer(z.cust)]+weight <= l.CustomerPerHour
 	}) {
 		return 452, "4.7.1 Sending limit of the account reached; try again later"
 	}
@@ -603,7 +610,8 @@ func (z *relaySession) send(raw []byte) (int, string) {
 		z.refused(z.from, len(p.rcpts), "the From address uses another domain: "+p.from)
 		return 550, "5.7.1 The From address must use the domain of the sender " + z.from
 	}
-	if code, text := z.overLimit(len(p.rcpts)); code != 0 {
+	weight := fanout(z.ctx, z.s.Store, z.s.Log, p.rcpts)
+	if code, text := z.overLimit(len(p.rcpts), weight); code != 0 {
 		z.refused(z.from, len(p.rcpts), text)
 		return code, text
 	}
@@ -618,7 +626,7 @@ func (z *relaySession) send(raw []byte) (int, string) {
 	}
 	// send_log counts a known customer, relay_log a domain without one;
 	// once that is written the hold is no longer needed
-	errCount := z.s.Store.LogRelaySent(z.ctx, z.cust, len(p.rcpts))
+	errCount := z.s.Store.LogRelaySent(z.ctx, z.cust, weight)
 	if errCount != nil {
 		z.s.Log.Error("relay: count", "err", errCount)
 	}

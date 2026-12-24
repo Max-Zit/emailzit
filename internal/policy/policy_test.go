@@ -202,3 +202,55 @@ func TestOneRefusalPerMessage(t *testing.T) {
 		t.Fatalf("refused attempts after a second message: %d, want 2", f.refused)
 	}
 }
+
+// fanoutStore is a fakeStore that knows one alias of the server.
+type fanoutStore struct {
+	fakeStore
+	aliases map[string]int
+}
+
+func (f *fanoutStore) Fanout(_ context.Context, rcpts []string) (int, error) {
+	n := 0
+	for _, r := range rcpts {
+		if w, ok := f.aliases[strings.ToLower(r)]; ok {
+			n += w
+		} else {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// TestAliasCountsAsItsAddresses: one envelope recipient that is an alias
+// of this server with forty destinations counts as forty against the
+// hourly limit, so an alias is no way around the abuse brake; the limit of
+// recipients per message stays what the mail program sent.
+func TestAliasCountsAsItsAddresses(t *testing.T) {
+	f := &fanoutStore{fakeStore: fakeStore{l: store.SendLimits{MailboxID: "m", CustomerID: "c", PerHour: 50, PerDay: 1000, CustomerPerHour: 1000, RcptPerMsg: 2}},
+		aliases: map[string]int{"team@a.test": 40}}
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{}}
+	ctx := context.Background()
+	rcpt := func(inst, to string) string {
+		r := req("RCPT", inst, 0)
+		r["recipient"] = to
+		return s.Decide(ctx, r)
+	}
+	if a := rcpt("a1", "team@a.test"); a != "DUNNO" {
+		t.Fatalf("the alias: %s", a)
+	}
+	if a := rcpt("a1", "bob@else.example"); a != "DUNNO" {
+		t.Fatalf("a second recipient: %s", a)
+	}
+	s.Decide(ctx, req("END-OF-MESSAGE", "a1", 2))
+	if f.sent != 41 {
+		t.Fatalf("logged %d recipients, want 41 (the alias expanded)", f.sent)
+	}
+	// 41 of 50 this hour: the alias again would be 81
+	if a := rcpt("a2", "team@a.test"); !strings.HasPrefix(a, "DEFER_IF_PERMIT 4.7.1") {
+		t.Fatalf("the alias over the hour: %s", a)
+	}
+	// a plain address still fits
+	if a := rcpt("a3", "carol@else.example"); a != "DUNNO" {
+		t.Fatalf("a plain recipient: %s", a)
+	}
+}

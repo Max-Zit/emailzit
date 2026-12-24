@@ -730,32 +730,21 @@ func (s *Server) apiCustomerSSO(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "customer_inactive", "the customer is suspended or terminated", "")
 		return
 	}
-	logins, err := s.store.CustomerUsers(r.Context(), c.ID)
+	// the same rules as Sign in with HostZit (customerPanelLogin): a
+	// missing login is made, one staff switched off stays off
+	u, made, err := s.customerPanelLogin(r.Context(), c)
 	if err != nil {
 		s.apiInternal(w, r, err)
 		return
 	}
-	var uid int64
-	for _, u := range logins {
-		if !u.Disabled {
-			uid = u.ID
-			break
-		}
-	}
-	if len(logins) == 0 {
-		u, err := s.oneClickLogin(r.Context(), c)
-		if err != nil {
-			s.apiInternal(w, r, err)
-			return
-		}
-		uid = u.ID
-		s.apiAudit(r, "customer.login.create", "customer:"+c.ID, "panel login %s made for a one-time link", u.Username)
-	}
-	if uid == 0 {
+	if u == nil {
 		apiError(w, http.StatusConflict, "no_login", "the customer has no enabled panel login", "")
 		return
 	}
-	tok, exp, err := s.store.CreateSSOTicket(r.Context(), uid)
+	if made {
+		s.apiAudit(r, "customer.login.create", "customer:"+c.ID, "panel login %s made for a one-time link", u.Username)
+	}
+	tok, exp, err := s.store.CreateSSOTicket(r.Context(), u.ID)
 	if err != nil {
 		s.apiInternal(w, r, err)
 		return

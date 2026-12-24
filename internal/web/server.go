@@ -345,6 +345,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /login", s.handleLogin)
 	mux.HandleFunc("GET /login/oidc", s.handleOIDCStart)
 	mux.HandleFunc("GET /login/oidc/callback", s.handleOIDCCallback)
+	// Sign in with HostZit: customers only (hostzitsignin.go), never the
+	// company sign-in above
+	mux.HandleFunc("GET /login/hostzit", s.handleSigninStart)
+	mux.HandleFunc("GET /login/hostzit/callback", s.handleSigninCallback)
 	mux.HandleFunc("GET /login/2fa", s.handleLogin2FA)
 	mux.HandleFunc("POST /login/2fa", s.handleLogin2FA)
 	mux.HandleFunc("GET /login/enroll", s.handleEnroll)

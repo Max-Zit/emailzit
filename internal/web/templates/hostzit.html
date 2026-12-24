@@ -27,6 +27,7 @@
     <div><dt>{{$.T "Mail of the websites on the hosting server"}}</dt><dd class="mono small">{{$l.RelayUser}}</dd></div>
     <div><dt>{{$.T "Last used"}}</dt><dd>{{if $l.RelayUsed}}{{$.Time $l.RelayUsed}}{{else}}<span class="muted">{{$.T "never"}}</span>{{end}}</dd></div>
     {{end}}
+    <div><dt>{{$.T "Sign in with HostZit"}}</dt><dd>{{with .Signin}}{{if .OK}}<span class="badge ok"><i></i>{{$.T "Offered to its customers"}}</span> <span class="mono small">{{.Issuer}}</span>{{else}}<span class="muted">{{$.T .Note}}</span>{{end}}{{else}}<span class="muted">{{$.T "Not asked yet"}}</span>{{end}}</dd></div>
   </dl>
   {{if $l.RelayUser}}<p class="small muted">{{$.T "The websites of that HostZit send their mail to %s on port %d (STARTTLS) with this login. The password is only known to HostZit; a new pairing gives a new one." $.Data.RelayHost $.Data.RelayPort}}</p>{{end}}
   {{if .Proofs}}

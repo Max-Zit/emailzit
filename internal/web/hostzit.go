@@ -425,9 +425,10 @@ func (s *Server) publishAllDNS(ctx context.Context) {
 // linkView is one link on the HostZit page, with its relay login.
 type linkView struct {
 	L         *store.HostZitLink
-	Customers []*store.Customer // the customers of an assigned link
-	Assigned  map[string]bool   // their IDs, for the list of customers
-	Proofs    []proofView       // the website domains its relay asked about
+	Customers []*store.Customer    // the customers of an assigned link
+	Assigned  map[string]bool      // their IDs, for the list of customers
+	Proofs    []proofView          // the website domains its relay asked about
+	Signin    *store.HostZitSignin // what its HostZit said about Sign in with HostZit
 }
 
 // proofView is one website domain of a link that has no mail on this
@@ -479,8 +480,11 @@ type hostzitData struct {
 // by the handler that made it).
 func (s *Server) hostzitPage(ctx context.Context) *hostzitData {
 	d := &hostzitData{RelayPort: submit.RelayPort, RelayHost: s.MailConfig(ctx).Hostname}
+	signins, _ := s.store.HostZitSignins(ctx)
 	for _, l := range s.links(ctx) {
 		v := linkView{L: l, Assigned: map[string]bool{}, Proofs: s.relayProofs(ctx, l.ID)}
+		v.Signin = signins[l.ID]
+		s.refreshSigninSoon(ctx, l, v.Signin)
 		if ids, err := s.store.LinkCustomerIDs(ctx, l.ID); err == nil {
 			for _, id := range ids {
 				v.Assigned[id] = true

@@ -89,7 +89,27 @@ queue IDs — never free text into a shell or file).
 5. Secrets (DKIM private keys, app/API tokens, IMAP import passwords) are
    encrypted at rest with the server key (like PassZit `secret.key`); mailbox
    passwords are argon2id (Dovecot `ARGON2ID` scheme, verify in the lab).
-6. **Dedicated mode:** install flag/setting for one customer — the same
+6. **"Sign in with HostZit" reaches customers only** (0.18, with HostZit
+   0.15): its own start (`/login/hostzit`), callback
+   (`/login/hostzit/callback`) and Lax state cookie (state, nonce, PKCE
+   verifier, link), separate from the staff company sign-in (`oidc.go`,
+   `StaffByUsername`), which this flow never touches. The partner is the
+   HostZit of a paired link: the details (client id = the link's id over
+   there, authorization address, the one redirect address, the public keys)
+   come from `GET /api/v1/link/emailzit/signin` with the link's `hzt_`
+   token, and the code is exchanged with the same token over the link's
+   checked TLS channel. The answer is an ES256 assertion (`typ
+   hostzit-signin+jwt`, ≤ 5 min, issuer, audience and `link` = the link,
+   this sign-in's nonce). The customer is found by the shared customer UUID
+   only — never by an e-mail address, which may be a staff username — and
+   must be served by the link (`LinkServes`) and active; the panel login
+   follows the one-click rules (`customerPanelLogin`: a login staff switched
+   off stays off, a missing one is made and audited). The session is a
+   one-click session (`via=sso`) and lands through the bounce page. Failed
+   returns have their own small limit and never feed the address block.
+   Links typed in by hand get no button (pair again). Code in
+   `internal/web/hostzitsignin.go`.
+7. **Dedicated mode:** install flag/setting for one customer — the same
    software, the customer panel becomes the main view, no cross-customer
    features shown.
 

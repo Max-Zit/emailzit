@@ -248,7 +248,8 @@ type loginData struct {
 	Username string
 	Next     string
 	Base     string
-	OIDC     string // button text of the company sign-in ("" = off)
+	OIDC     string         // button text of the company sign-in ("" = off)
+	HostZit  []signinButton // "Sign in with HostZit", one per paired HostZit that offers it
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -264,6 +265,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p := &Page{Title: "Sign in", Data: d}
+	if userFrom(r) == nil {
+		d.HostZit = s.signinButtons(r.Context())
+	}
 	if r.Method == http.MethodGet {
 		if userFrom(r) != nil {
 			http.Redirect(w, r, d.Next, http.StatusSeeOther)

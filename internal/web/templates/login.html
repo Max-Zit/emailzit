@@ -8,4 +8,5 @@
   <button class="primary">{{.T "Sign in"}}</button>
 </form>
 {{if and .Data.OIDC (not .Data.Base)}}<p class="center mt"><a class="btn secondary" href="/login/oidc?next={{.Data.Next}}">{{template "icon" "key"}}{{if eq .Data.OIDC "Company sign-in"}}{{.T "Company sign-in"}}{{else}}{{.Data.OIDC}}{{end}}</a></p>{{end}}
+{{if not .Data.Base}}{{$many := gt (len .Data.HostZit) 1}}{{range .Data.HostZit}}<p class="center mt"><a class="btn secondary" href="/login/hostzit?link={{.Link}}&amp;next={{$.Data.Next}}">{{template "icon" "link"}}{{$.T "Sign in with HostZit"}}{{if $many}} · {{.Host}}{{end}}</a></p>{{end}}{{end}}
 {{end}}

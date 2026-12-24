@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/max-zit/emailzit/internal/store"
 )
@@ -511,5 +512,266 @@ func TestConnectPageIsAdminsOnly(t *testing.T) {
 	}
 	if next, _ := url.QueryUnescape(strings.TrimPrefix(loc, "/login?next=")); !strings.HasPrefix(next, connectPath) {
 		t.Errorf("the sign-in does not come back to the page: %q", next)
+	}
+}
+
+// connectPostPage posts a form like the browser does and returns the
+// status, the page and where it was sent.
+func connectPostPage(t *testing.T, c *http.Client, base, path string, form url.Values) (int, string, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, base+path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", base)
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), resp.Header.Get("Location")
+}
+
+// connectSignedIn starts a server with an administrator signed in by
+// password.
+func connectSignedIn(t *testing.T) (*Server, *store.Store, *httptest.Server, *http.Client, int64) {
+	t.Helper()
+	s, st := testServer(t)
+	s.DevNo2FA = true
+	u, err := st.CreateUser(context.Background(), store.NewUser{Username: "conn", Password: connectPW, Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s.Handler())
+	t.Cleanup(srv.Close)
+	jar, _ := cookiejar.New(nil)
+	cl := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if loc := post(t, cl, srv.URL, "/login", url.Values{"username": {"conn"}, "password": {connectPW}}); loc != "/" {
+		t.Fatalf("the sign-in went to %q", loc)
+	}
+	return s, st, srv, cl, u.ID
+}
+
+const connectPW = "correct horse battery staple"
+
+// connectPage opens the Allow page and returns it with its request id
+// ("" when it has no form).
+func connectPage(t *testing.T, cl *http.Client, base, redirect string) (string, string) {
+	t.Helper()
+	q := connectQuery(redirect)
+	q.Set("b", "1")
+	resp, err := cl.Get(base + connectPath + "?" + q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("the Allow page: %d", resp.StatusCode)
+	}
+	id := ""
+	if m := regexp.MustCompile(`name="req" value="([^"]+)"`).FindStringSubmatch(string(b)); m != nil {
+		id = m[1]
+	}
+	return string(b), id
+}
+
+// TestConnectWrongAddressKeepsTheForm: the typed address is compared with
+// host and port, the hint says the port belongs to it, and a wrong address
+// or a wrong password shows the form again with the error and what was
+// typed (0.17 lost the form after a wrong address). The wrong password
+// still counts toward the sign-in block, and the same request can then be
+// allowed.
+func TestConnectWrongAddressKeepsTheForm(t *testing.T) {
+	s, _, srv, cl, _ := connectSignedIn(t)
+	const redirect = "https://fz.example.com:8443/connect/callback"
+	page, id := connectPage(t, cl, srv.URL, redirect)
+	if id == "" || !strings.Contains(page, "A port other than 443 is part of the address, for example console.example.com:8443.") {
+		t.Fatalf("the page has no form or no word about the port:\n%s", page)
+	}
+	if strings.Contains(page, "Office") {
+		t.Error("the name the console sent is shown for a console nobody knows")
+	}
+	form := func(body, typed string) bool {
+		return strings.Contains(body, `action="/connect"`) && strings.Contains(body, `name="req" value="`+id+`"`) &&
+			strings.Contains(body, `name="address" value="`+typed+`"`) && strings.Contains(body, `name="password"`)
+	}
+	for _, typed := range []string{"fz.example.com", "https://fz.example.com", "fz.example.com:443", "fz.example.com:9443", "fz.example.com:8443.evil.example"} {
+		st, body, loc := connectPostPage(t, cl, srv.URL, connectPath, url.Values{"req": {id}, "decision": {"allow"}, "address": {typed}, "password": {connectPW}})
+		if st != http.StatusBadRequest || loc != "" || !form(body, typed) || !strings.Contains(body, "That is not the address the console wants to be sent back to.") {
+			t.Fatalf("typed %q: %d %q, form shown again: %v", typed, st, loc, form(body, typed))
+		}
+	}
+	s.guard.mu.Lock()
+	before := len(s.guard.users["conn"])
+	s.guard.mu.Unlock()
+	st, body, loc := connectPostPage(t, cl, srv.URL, connectPath, url.Values{"req": {id}, "decision": {"allow"}, "address": {"fz.example.com:8443"}, "password": {"wrong password 1234"}})
+	if st != http.StatusUnauthorized || loc != "" || !form(body, "fz.example.com:8443") || !strings.Contains(body, "The password is wrong.") {
+		t.Fatalf("a wrong password: %d %q:\n%s", st, loc, body)
+	}
+	s.guard.mu.Lock()
+	after := len(s.guard.users["conn"])
+	s.guard.mu.Unlock()
+	if after != before+1 {
+		t.Errorf("the wrong password was not counted: %d → %d", before, after)
+	}
+	_, _, loc = connectPostPage(t, cl, srv.URL, connectPath, url.Values{"req": {id}, "decision": {"allow"}, "address": {"https://FZ.example.com:8443/"}, "password": {connectPW}})
+	if !strings.HasPrefix(loc, redirect+"?code=") {
+		t.Fatalf("Allow with the port went to %q", loc)
+	}
+}
+
+// TestConnectNotFromItsOwnSignIn: an unknown console cannot be allowed
+// from a session its own company sign-in made (issuer origin = redirect
+// origin): no form on the page, 403 on a post. A known console can, and
+// so can another provider, another port or a password session. The name
+// the console sent is shown only for a known console.
+func TestConnectNotFromItsOwnSignIn(t *testing.T) {
+	ctx := context.Background()
+	_, st, srv, cl, uid := connectSignedIn(t)
+	const known = "https://fullzit.example.com/connect/callback"
+	const redirect = "https://fz2.example.com/connect/callback"
+	if err := st.SaveConnectClient(ctx, &store.ConnectClient{Client: "fullzit", Name: "Office", Origin: "https://fullzit.example.com",
+		RedirectURI: known, Address: "127.0.0.1", Access: store.ConnectRead, ApproverID: uid}); err != nil {
+		t.Fatal(err)
+	}
+	if page, _ := connectPage(t, cl, srv.URL, known); !strings.Contains(page, "It calls itself Office (FullZit)") {
+		t.Error("the name is not shown for a known console")
+	}
+	_, id := connectPage(t, cl, srv.URL, redirect) // opened before: a crafted post later
+	xs, err := st.UserSessions(ctx, uid)
+	if err != nil || len(xs) == 0 {
+		t.Fatal(xs, err)
+	}
+	for i := range xs {
+		if err := st.SetSessionVia(ctx, &xs[i], store.ViaCompany); err != nil {
+			t.Fatal(err)
+		}
+	}
+	issuer := func(iss string) {
+		t.Helper()
+		if err := st.SetSetting(ctx, settingOIDC, OIDCSettings{Issuer: iss, ClientID: "emailzit"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const refusal = "a console may not approve itself"
+	refused := func(iss, redirect string) bool {
+		t.Helper()
+		issuer(iss)
+		page, pid := connectPage(t, cl, srv.URL, redirect)
+		if strings.Contains(page, refusal) != (pid == "") {
+			t.Fatalf("issuer %q: the sentence and the form disagree:\n%s", iss, page)
+		}
+		return pid == ""
+	}
+	for _, iss := range []string{"https://fz2.example.com", "https://FZ2.example.com/realms/main", "https://fz2.example.com:443/oidc", ""} {
+		if !refused(iss, redirect) {
+			t.Fatalf("issuer %q: Allow offered from the console's own sign-in", iss)
+		}
+	}
+	code, body, loc := connectPostPage(t, cl, srv.URL, connectPath, url.Values{"req": {id}, "decision": {"allow"}, "address": {"fz2.example.com"}, "password": {connectPW}})
+	if code != http.StatusForbidden || loc != "" || !strings.Contains(body, refusal) || strings.Contains(body, `name="password"`) {
+		t.Fatalf("a post from the console's own sign-in: %d %q", code, loc)
+	}
+	var n int
+	if err := st.Pool().QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='connect.refused' AND detail LIKE '%company sign-in of that console%'`).Scan(&n); err != nil || n != 1 {
+		t.Errorf("the refusal is not in the audit log: %d %v", n, err)
+	}
+	// a known console may be renewed from it
+	if refused("https://fullzit.example.com", known) {
+		t.Error("a known console was refused")
+	}
+	for _, iss := range []string{"https://login.example.com", "https://fz2.example.com:8443", "http://fz2.example.com"} {
+		if refused(iss, redirect) {
+			t.Fatalf("issuer %q: refused although it is another origin", iss)
+		}
+	}
+	issuer("https://login.example.com")
+	if _, _, loc := connectPostPage(t, cl, srv.URL, connectPath, url.Values{"req": {id}, "decision": {"allow"}, "address": {"fz2.example.com"}, "password": {connectPW}}); !strings.HasPrefix(loc, redirect+"?code=") {
+		t.Fatalf("Allow with another provider went to %q", loc)
+	}
+	// a password session of the same administrator may allow it
+	issuer("https://fz2.example.com")
+	jar, _ := cookiejar.New(nil)
+	pw := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if loc := post(t, pw, srv.URL, "/login", url.Values{"username": {"conn"}, "password": {connectPW}}); loc != "/" {
+		t.Fatalf("the sign-in went to %q", loc)
+	}
+	_, pid := connectPage(t, pw, srv.URL, redirect)
+	if pid == "" {
+		t.Fatal("a password session gets no form")
+	}
+	if _, _, loc := connectPostPage(t, pw, srv.URL, connectPath, url.Values{"req": {pid}, "decision": {"allow"}, "address": {"fz2.example.com"}, "password": {connectPW}}); !strings.HasPrefix(loc, redirect+"?code=") {
+		t.Fatalf("Allow from a password session went to %q", loc)
+	}
+}
+
+// TestConnectCompanySessionMarked: the company sign-in marks its session,
+// and the mark survives the second factor (a new session token).
+func TestConnectCompanySessionMarked(t *testing.T) {
+	ctx := context.Background()
+	_, st := testServer(t)
+	uid := makeAdmin(t, st, "marked")
+	tok, x, err := st.CreateSession(ctx, uid, store.StageMFA, store.MFATimeout, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetSessionVia(ctx, x, store.ViaCompany); err != nil {
+		t.Fatal(err)
+	}
+	y, err := st.SessionByToken(ctx, tok, 0)
+	if err != nil || y.Via != store.ViaCompany {
+		t.Fatalf("the mark is not stored: %v %v", y, err)
+	}
+	full, err := st.PromoteSession(ctx, y, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if z, err := st.SessionByToken(ctx, full, 0); err != nil || z.Via != store.ViaCompany || z.Stage != store.StageFull {
+		t.Fatalf("the promoted session lost the mark: %v %v", z, err)
+	}
+	// the real callback marks both ways in: the provider's second factor
+	// trusted (a full session at once) and EmailZit's own second factor
+	// following (the waiting session, whose mark PromoteSession keeps)
+	s2, st2 := testServer(t)
+	f := newFakeIdP(t)
+	boss, err := st2.CreateUser(ctx, store.NewUser{Username: "boss@corp.test", Password: connectPW, Role: store.RoleAdmin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.SetSetting(ctx, settingOIDC, OIDCSettings{Issuer: f.srv.URL, ClientID: "emailzit", ClientSecret: st2.SealSecret("oidc.secret", "s"), TrustMFA: true}); err != nil {
+		t.Fatal(err)
+	}
+	panel := httptest.NewServer(s2.Handler())
+	defer panel.Close()
+	for _, amr := range [][]string{{"pwd", "mfa"}, {"pwd"}} {
+		jar, _ := cookiejar.New(nil)
+		c := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Get(panel.URL + "/login/oidc?next=/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		lu, err := url.Parse(resp.Header.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.nonce, f.email, f.amr = lu.Query().Get("nonce"), "boss@corp.test", amr
+		f.mu.Unlock()
+		if _, err := st2.Pool().Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, boss.ID); err != nil {
+			t.Fatal(err)
+		}
+		resp, err = c.Get(panel.URL + "/login/oidc/callback?state=" + url.QueryEscape(lu.Query().Get("state")) + "&code=abc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		var stage, via string
+		if err := st2.Pool().QueryRow(ctx, `SELECT stage, via FROM sessions WHERE user_id=$1`, boss.ID).Scan(&stage, &via); err != nil {
+			t.Fatalf("amr %v: no session after the company sign-in: %v", amr, err)
+		}
+		if via != store.ViaCompany {
+			t.Errorf("amr %v: the %s session is marked %q, want %q", amr, stage, via, store.ViaCompany)
+		}
 	}
 }

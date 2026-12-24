@@ -19,7 +19,10 @@ package web
 //     administrator a link with their own redirect address; approving what
 //     such a link claims would be consent phishing. The typed address must
 //     equal the origin of the redirect address, and it enters the list of
-//     connections only after a completed exchange.
+//     connections only after a completed exchange. Host and port both
+//     count. The name the console sends is shown only for a known one.
+//   - **A console cannot approve itself**: an unknown one cannot be
+//     allowed from a session that its own company sign-in made.
 //   - Nothing is redirected before it is checked: anything wrong is an
 //     error page here. Even Cancel goes back only to an address we know.
 //   - Approving is confirmed with the administrator's **two-factor code**
@@ -95,6 +98,13 @@ type connectData struct {
 	HasEnable bool
 	Code2FA   bool
 	TwoAdmins bool
+	// Typed is what the administrator typed into the address field, shown
+	// again with the error after a wrong address or confirmation.
+	Typed string
+	// SelfSSO: the console is unknown and the administrator's session was
+	// made by the company sign-in of that same console. A FullZit must not
+	// approve itself, so the page has no Allow form.
+	SelfSSO bool
 	// Bounce is the address of the same page, same-site (the strict-cookie
 	// page). Nothing of the request is shown on it.
 	Bounce string
@@ -225,7 +235,37 @@ func (s *Server) connectPageData(r *http.Request, req *store.ConnectRequest, cli
 	if u := userFrom(r); u != nil {
 		d.Code2FA = u.TOTPEnabled
 	}
+	d.SelfSSO = d.Known == "" && s.connectSelfSSO(r, req.Origin)
 	return d
+}
+
+// connectSelfSSO reports whether the current session was made by the
+// company sign-in (OIDC, with or without the second factor that followed
+// it) of the console at origin: the issuer under Settings → Company
+// sign-in has the same origin (host and port) as the redirect address.
+// The session does not keep the issuer, so the current setting is
+// compared; a company sign-in session while no issuer can be read any more
+// (the setting was removed) counts as such too, since it cannot be shown
+// to come from another provider.
+func (s *Server) connectSelfSSO(r *http.Request, origin string) bool {
+	x := sessionFrom(r)
+	if x == nil || x.Via != store.ViaCompany {
+		return false
+	}
+	iss, err := url.Parse(strings.TrimSpace(s.oidcSettings(r.Context()).Issuer))
+	if err != nil || iss.Host == "" {
+		return true
+	}
+	if !strings.EqualFold(iss.Scheme, "https") {
+		return false // an http issuer is never the https origin of the console
+	}
+	return connectOriginKey("https://"+iss.Host) == connectOriginKey(origin)
+}
+
+// connectOriginKey is an https origin in lower case without the default
+// port, so that host:443 and host compare equal.
+func connectOriginKey(origin string) string {
+	return strings.TrimSuffix(strings.ToLower(origin), ":443")
 }
 
 func (s *Server) renderConnect(w http.ResponseWriter, r *http.Request, status int, d *connectData, origin string) {
@@ -259,27 +299,41 @@ func (s *Server) handleConnectDecide(w http.ResponseWriter, r *http.Request) {
 	// exists (KnownIP) - for a first connection there is none, and the
 	// exchange itself sets it.
 	addr := strings.TrimSpace(r.FormValue("address"))
+	if d.Known == "" {
+		d.Typed = trimLen(addr, connectMaxRedirect)
+	}
 	if addr == "" {
 		addr = d.Known
 	}
-	addr = strings.TrimPrefix(strings.TrimSuffix(addr, "/"), "https://")
+	addr = strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(addr), "/"), "https://")
 	if r.FormValue("decision") != "allow" {
 		// Cancel goes back only to an address we know; otherwise it stays
 		// here, so a stranger's link learns nothing from a refusal either.
 		_ = s.store.DeleteConnectRequest(r.Context(), req.ID)
 		if d.Known == "" {
-			back(http.StatusOK, "Nothing was connected. Start again in the console that asked.")
+			// the request is gone: the page without a form
+			s.renderConnect(w, r, http.StatusOK, &connectData{Err: "Nothing was connected. Start again in the console that asked."}, "")
 			return
 		}
 		s.audit(r, "connect.cancel", "connect:"+req.Origin, "%s (%s) was refused", clientName, req.Origin)
 		s.connectBack(w, r, req, url.Values{"error": {"access_denied"}, "state": {req.State}})
 		return
 	}
+	if d.SelfSSO {
+		// the page had no Allow form; a crafted post is refused the same way
+		// and the request stays open for a session that may allow it
+		s.audit(r, "connect.refused", "connect:"+req.Origin, "%s (%s) refused: the session came from the company sign-in of that console", clientName, req.Origin)
+		back(http.StatusForbidden, "")
+		return
+	}
+	// A wrong address or confirmation shows the form again with the error
+	// and what was typed; the request stays open, and a wrong confirmation
+	// counts toward the sign-in block (connectConfirmed).
 	switch {
 	case addr == "":
 		back(http.StatusBadRequest, "Type the address of the console that asks, as you know it.")
 		return
-	case "https://"+strings.ToLower(addr) != req.Origin:
+	case connectOriginKey("https://"+addr) != connectOriginKey(req.Origin):
 		back(http.StatusBadRequest, "That is not the address the console wants to be sent back to.")
 		return
 	}

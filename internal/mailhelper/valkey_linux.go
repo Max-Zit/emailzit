@@ -337,7 +337,7 @@ func installedValkeySocket() string {
 		if conf == "" {
 			continue
 		}
-		b, err := os.ReadFile(valkeyRoot + conf) // #nosec G304 -- named by our own drop-in
+		b, err := os.ReadFile(valkeyRoot + conf) // #nosec G304 G703 -- named by our own root-owned drop-in in /etc/systemd
 		if err != nil {
 			continue
 		}
@@ -353,7 +353,7 @@ func installedValkeySocket() string {
 
 // isSocket tells whether a path is a unix socket.
 func isSocket(p string) bool {
-	fi, err := os.Stat(p)
+	fi, err := os.Stat(p) // #nosec G703 -- a socket path checked by ValidValkeySocket under the fixed root
 	return err == nil && fi.Mode()&os.ModeSocket != 0
 }
 

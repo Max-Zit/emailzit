@@ -185,14 +185,20 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		providerMFA = providerMFA || mfaAMR[strings.ToLower(a)]
 	}
 	next := safeNext(parts[3])
-	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
+	// the session is marked as made by the company sign-in, also through
+	// the second factor that follows (CONNECT v1 asks it: the provider may
+	// be the FullZit that asks to be connected)
+	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Via: store.ViaCompany}
 	if s.DevNo2FA || (providerMFA && s.oidcSettings(r.Context()).TrustMFA) {
 		if s.finishLogin(w, r, x, u, "company sign-in") {
 			s.bounce(w, r, next)
 		}
 		return
 	}
-	t, _, err := s.store.CreateSession(r.Context(), u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
+	t, mx, err := s.store.CreateSession(r.Context(), u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
+	if err == nil {
+		err = s.store.SetSessionVia(r.Context(), mx, store.ViaCompany)
+	}
 	if err != nil {
 		s.serverError(w, r, err)
 		return

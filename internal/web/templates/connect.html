@@ -4,14 +4,17 @@
 <h1>{{.T "Connect a console"}}</h1>
 <p>{{.T "One more step on this panel."}}</p>
 <p class="mt"><a class="btn primary" href="{{.Data.Bounce}}">{{.T "Continue"}}</a></p>
-{{else if .Data.Err}}
+{{else if not .Data.Req}}
 <h1>{{.T "Connect a console"}}</h1>
 <p>{{.T "Nothing was connected. Start again in the console that asked."}}</p>
 {{else}}
 <h1>{{.T "Connect a console"}}</h1>
 <p>{{.T "A console asks to be connected with this mail server:"}}</p>
 <p class="mono"><b>{{.Data.Origin}}</b></p>
-<p class="muted small">{{.T "It calls itself %s (%s). That name is text the console sent and proves nothing — the address above is what counts." .Data.Name .Data.ClientName}}</p>
+{{if .Data.Known}}<p class="muted small">{{.T "It calls itself %s (%s). That name is text the console sent and proves nothing — the address above is what counts." .Data.Name .Data.ClientName}}</p>{{end}}
+{{if .Data.SelfSSO}}
+<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.T "You are signed in through the company sign-in of this console, and a console may not approve itself. To allow it the first time, sign in with your user name and password instead (not through the company sign-in)."}}</span></div>
+{{else}}
 <form method="post" action="/connect" class="stack">
   <input type="hidden" name="req" value="{{.Data.Req}}">
   <fieldset><legend>{{.T "What it gets"}}</legend>
@@ -24,8 +27,8 @@
     {{else if .Data.HasEnable}}<small class="muted">{{.T "The connection that exists now has this. Leaving the box empty takes it away."}}</small>{{end}}
   </fieldset>
   <label>{{.T "Address of that console"}}
-    <input name="address" value="{{.Data.Known}}" required spellcheck="false" autocomplete="off" inputmode="url" placeholder="console.example.com">
-    <small>{{if .Data.Known}}{{.T "This panel knows this console at that address."}}{{else}}{{.T "This panel does not know this console yet: type its address as YOU know it, not as the link claims. Anybody can send you such a link."}}{{end}}</small>
+    <input name="address" value="{{if .Data.Known}}{{.Data.Known}}{{else}}{{.Data.Typed}}{{end}}" required spellcheck="false" autocomplete="off" inputmode="url" placeholder="console.example.com">
+    <small>{{if .Data.Known}}{{.T "This panel knows this console at that address."}}{{else}}{{.T "This panel does not know this console yet: type its address as YOU know it, not as the link claims. Anybody can send you such a link."}} {{.T "A port other than 443 is part of the address, for example console.example.com:8443."}}{{end}}</small>
   </label>
   {{if .Data.Code2FA}}
   <label>{{.T "Your authenticator code"}}<input name="code" required autocomplete="one-time-code" inputmode="numeric" autofocus><small>{{.T "Approving hands out access to this server, so confirm it is you."}}</small></label>
@@ -38,5 +41,6 @@
     <button class="ghost" name="decision" value="cancel" formnovalidate>{{.T "Cancel"}}</button>
   </div>
 </form>
+{{end}}
 {{end}}
 {{end}}

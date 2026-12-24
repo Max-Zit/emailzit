@@ -14,6 +14,11 @@ const (
 
 	// ViaSSO marks a session opened by a one-time link (HostZit, billing).
 	ViaSSO = "sso"
+	// ViaCompany marks a staff session opened by the company sign-in
+	// (OIDC), also through the second factor that followed it. CONNECT v1
+	// needs it: the provider may be the FullZit that asks to be connected,
+	// and a FullZit must not approve itself.
+	ViaCompany = "company"
 )
 
 // MFATimeout is how long a password-verified sign-in waits for the code.
@@ -29,7 +34,7 @@ type Session struct {
 	ExpiresAt time.Time
 	IP        string
 	UserAgent string
-	Via       string // how it was opened: "" (password), ViaSSO
+	Via       string // how it was opened: "" (password), ViaSSO, ViaCompany
 }
 
 // CreateSession starts a session and returns the cookie value.
@@ -87,6 +92,16 @@ func (s *Store) PromoteSession(ctx context.Context, x *Session, life time.Durati
 		_, err = s.db.Exec(ctx, `UPDATE sessions SET via=$2 WHERE token_hash=$1`, nx.Hash, x.Via)
 	}
 	return tok, err
+}
+
+// SetSessionVia notes how a session was opened (ViaSSO, ViaCompany); the
+// mark goes with it through PromoteSession.
+func (s *Store) SetSessionVia(ctx context.Context, x *Session, via string) error {
+	_, err := s.db.Exec(ctx, `UPDATE sessions SET via=$2 WHERE token_hash=$1`, x.Hash, via)
+	if err == nil {
+		x.Via = via
+	}
+	return err
 }
 
 // DeleteSession signs a session out.

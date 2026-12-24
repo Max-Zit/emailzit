@@ -11,13 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/netacl"
 	"github.com/max-zit/emailzit/internal/store"
 	"github.com/max-zit/emailzit/internal/submit"
 )
@@ -83,7 +86,7 @@ func (s *Server) hostzitCall(ctx context.Context, l *store.HostZitLink, method, 
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{TLSClientConfig: linkTLS(l)}}).Do(req)
+	resp, err := s.linkClient(l).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -91,6 +94,69 @@ func (s *Server) hostzitCall(ctx context.Context, l *store.HostZitLink, method, 
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	s.store.TouchHostZitLink(ctx, l.ID)
 	return resp.StatusCode, b, nil
+}
+
+// linkClient is the HTTP client for one link. It follows no redirect: the
+// token goes only to the address of the link, never to wherever an answer
+// points (a HostZit, or whoever answers in its name, could otherwise send
+// it on to plain http or to a service on this machine); a 3xx is an answer
+// like any other refusal. The transport is kept per link, with an idle
+// timeout, instead of a new one per call whose connections stay open.
+func (s *Server) linkClient(l *store.HostZitLink) *http.Client {
+	return &http.Client{
+		Timeout:   20 * time.Second,
+		Transport: s.linkTransports.get(l),
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// linkTransports keeps one transport per link. A link whose address or
+// certificate settings change gets a new one, and the old one closes its
+// idle connections.
+type linkTransports struct {
+	mu sync.Mutex
+	m  map[int64]linkTransport
+}
+
+type linkTransport struct {
+	key string
+	t   *http.Transport
+}
+
+func (lt *linkTransports) get(l *store.HostZitLink) *http.Transport {
+	key := fmt.Sprintf("%s|%s|%t", l.URL, l.Pin, l.Insecure)
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if lt.m == nil {
+		lt.m = map[int64]linkTransport{}
+	}
+	if cur, ok := lt.m[l.ID]; ok {
+		if cur.key == key {
+			return cur.t
+		}
+		cur.t.CloseIdleConnections()
+	}
+	t := &http.Transport{
+		Proxy:               nil, // the link goes straight to its HostZit
+		TLSClientConfig:     linkTLS(l),
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConnsPerHost: 4,
+	}
+	lt.m[l.ID] = linkTransport{key: key, t: t}
+	return t
+}
+
+// drop forgets the transport of a link that is gone.
+func (lt *linkTransports) drop(id int64) {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if cur, ok := lt.m[id]; ok {
+		cur.t.CloseIdleConnections()
+		delete(lt.m, id)
+	}
 }
 
 // linkTLS is how EmailZit checks the certificate of a HostZit: the usual
@@ -457,18 +523,34 @@ func (s *Server) handleHostZitSave(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/settings/hostzit", err.Error())
 		return
 	}
-	// another address means the token we gave is of no use there
-	if l.ID != 0 && u != l.URL && l.TokenID != "" {
-		_ = s.store.DeleteAPIToken(ctx, l.TokenID)
+	// A new link by hand never lands on a link that exists: saving it
+	// would replace that link's token, pin and addresses and leave its
+	// paired token without a link.
+	if other, err := s.store.HostZitLinkByURL(ctx, u); err == nil && other.ID != l.ID {
+		s.redirectErr(w, r, "/settings/hostzit", "This HostZit is already linked; change that link instead.")
+		return
+	}
+	t := strings.TrimSpace(r.FormValue("token"))
+	if t != "" && (!strings.HasPrefix(t, "hzt_") || len(t) > 200 || strings.ContainsAny(t, " \r\n")) {
+		s.redirectErr(w, r, "/settings/hostzit", "A HostZit API token starts with hzt_")
+		return
+	}
+	// Another address is another server: nothing of the old one goes
+	// there. Its token (ours and HostZit's own), relay login, pin and
+	// the proofs of its website domains end, so the new server never gets
+	// the old one's token sent to it and never sends with its proofs.
+	// Without a new token the link is saved without one: it then writes
+	// no DNS and vouches for no website until the token is typed in.
+	if l.ID != 0 && u != l.URL {
+		if l.TokenID != "" {
+			_ = s.store.DeleteAPIToken(ctx, l.TokenID)
+		}
 		_ = s.store.DeleteRelayLoginsOfLink(ctx, l.ID)
-		l.TokenID, l.Addresses, l.Pin, l.ServerName = "", nil, "", ""
+		_ = s.store.DeleteRelayDomainProofsOfLink(ctx, l.ID)
+		l.TokenID, l.Addresses, l.Pin, l.ServerName, l.Token = "", nil, "", "", ""
 	}
 	l.URL, l.Insecure = u, r.FormValue("insecure") == "1"
-	if t := strings.TrimSpace(r.FormValue("token")); t != "" {
-		if !strings.HasPrefix(t, "hzt_") || len(t) > 200 || strings.ContainsAny(t, " \r\n") {
-			s.redirectErr(w, r, "/settings/hostzit", "A HostZit API token starts with hzt_")
-			return
-		}
+	if t != "" {
 		l.Token = s.store.SealSecret("hostzit.token", t)
 	}
 	if err := s.store.SaveHostZitLink(ctx, l); err != nil {
@@ -511,7 +593,19 @@ func (s *Server) handleHostZitScope(w http.ResponseWriter, r *http.Request) {
 
 // apiWebUIDs stores the user IDs of a customer's hosting accounts (HostZit
 // calls it when accounts are created, suspended or removed).
+//
+// The user IDs only mean something on this machine: they are the hosting
+// accounts whose websites hand their mail to emailzit-sendmail through the
+// submit socket. So only a HostZit on the same server may set them
+// (INTEGRATION.md point 6); a HostZit on another server could otherwise
+// claim the IDs of the local accounts for its own customer and send their
+// websites' mail under that customer (review of 2026-12-24, E-R4).
 func (s *Server) apiWebUIDs(w http.ResponseWriter, r *http.Request) {
+	if !sameMachine(r) {
+		s.log.Warn("web-uids refused: the call does not come from this server", "ip", clientIP(r))
+		apiError(w, http.StatusForbidden, "forbidden", "hosting user IDs are taken only from a HostZit on this server", "")
+		return
+	}
 	c := s.apiLoadCustomer(w, r)
 	if c == nil {
 		return
@@ -632,26 +726,41 @@ func (s *Server) HostedDomain(ctx context.Context, linkID int64, domain string) 
 				cust = ""
 			}
 		}
-		if live && cust == "" {
-			// The domain belongs to nobody here, so HostZit's word is all
-			// there is — and a zone inside HostZit is no proof of a
-			// domain. The public DNS of the domain has to show that this
-			// HostZit holds it.
-			switch _, err := s.store.DomainByName(ctx, store.Staff, domain); {
-			case err == nil:
-				// a mail domain of this server whose customer this link
-				// may not serve, or a domain that is not verified here:
+		if live {
+			// HostZit's word about the CUSTOMER is not a proof of the
+			// DOMAIN: every hosting account may create a site or a zone
+			// for any name, and naming a customer this EmailZit knows
+			// does not change that (review of 2026-12-24, E-R1).
+			if owner, err := s.store.DomainCustomer(ctx, domain); err == nil {
+				// A verified, enabled mail domain of this server (the
+				// relay asks for it to learn whether this HostZit holds
+				// it): it counts only for that very customer.
+				if cust != owner {
+					live = false
+				}
+			} else if _, err := s.store.DomainByName(ctx, store.Staff, domain); err == nil {
+				// A mail domain of this server that may not send (not
+				// verified, switched off, or its customer is not active):
 				// its records are ours, so nothing is published into that
-				// zone and the mail is refused
-				s.log.Warn("the relay of a HostZit asks for a mail domain of another customer", "hostzit", l.URL, "domain", domain)
+				// zone and the mail is refused.
+				s.log.Warn("the relay of a HostZit asks for a mail domain here that may not send", "hostzit", l.URL, "domain", domain)
 				live = false
-			default:
+			} else if cust == "" || !s.RelayAssigned(ctx, l.ID, cust) {
+				// A domain without mail here: the public DNS of the domain
+				// has to show that this HostZit holds it. Only a customer
+				// an administrator assigned to a link that serves only its
+				// own customers is taken on that HostZit's word: the
+				// assignment is the administrator's own (same rule as for
+				// the mail domains of the relay).
 				proven, wait := s.relayProven(ctx, l, domain, hzCust)
 				if wait != submit.NotWaiting {
 					return "", false, wait
 				}
 				live = proven
 			}
+		}
+		if !live {
+			cust = ""
 		}
 		a = hostedAnswer{customer: cust, ok: live, until: now.Add(HostedLife)}
 	}
@@ -700,4 +809,36 @@ func (s *Server) HostZitAddresses(ctx context.Context) []string {
 		}
 	}
 	return out
+}
+
+// sameMachine reports whether a call comes from this server itself: over
+// loopback, or from the very address it came in on (a program on this
+// machine that calls the public name or address of the server). A packet
+// from another machine cannot carry one of our own addresses through a TCP
+// handshake, and the panel has no proxy in front of its API, so the direct
+// peer is the caller. The interfaces of the machine are asked as well, when
+// the service may (a call to one address of the server from another one).
+func sameMachine(r *http.Request) bool {
+	peer, ok := netacl.AddrOf(r.RemoteAddr)
+	if !ok {
+		return false
+	}
+	if peer.IsLoopback() {
+		return true
+	}
+	if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+		if local, ok := netacl.AddrOf(a.String()); ok && local == peer {
+			return true
+		}
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == peer {
+			return true
+		}
+	}
+	return false
 }

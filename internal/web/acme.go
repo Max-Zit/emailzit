@@ -36,7 +36,29 @@ const (
 	acmeWarnDays = 10
 	// acmeTimeout bounds one whole order.
 	acmeTimeout = 5 * time.Minute
+	// acmeRefusedHold is how long a name the authority refused is left out
+	// of the orders ("Fetch now" tries it again at once).
+	acmeRefusedHold = 7 * 24 * time.Hour
+	// acmeAddedEvery: a certificate that lacks names which were added is
+	// renewed for them at most this often.
+	acmeAddedEvery = 24 * time.Hour
+	// acmeRefusedText is shown for a name that waits after a refusal.
+	acmeRefusedText = "The certificate authority refused this name. It is left out for a week; Fetch now tries it again at once."
 )
+
+// Why refused names are held back (review of 2026-12-24, E-R3): when the
+// authority refused some names but not the mail host, the order went
+// through without them, yet the next round still WANTED them, saw a
+// certificate without them as "the names changed" and ordered again —
+// every hour, a new certificate each time, with failed checks that the
+// authority counts against the account. The failures were reset by every
+// success, so the back-off of a failing order never came into play.
+
+// acmeRefused is a name the certificate authority refused, and when.
+type acmeRefused struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
+}
 
 // ACMESettings is the stored state of the automatic certificate.
 type ACMESettings struct {
@@ -57,6 +79,46 @@ type ACMESettings struct {
 	Names    []string           `json:"names,omitempty"`   // in the last certificate we got
 	Skipped  []acmecert.Skipped `json:"skipped,omitempty"` // left out, with the reason
 	Warned   bool               `json:"warned,omitempty"`  // the administrators were told of this streak
+	// Refused are names the authority refused; each is left out for
+	// acmeRefusedHold from its refusal.
+	Refused []acmeRefused `json:"refused,omitempty"`
+}
+
+// held reports whether a name waits after a refusal.
+func (a ACMESettings) held(name string, now time.Time) bool {
+	for _, r := range a.Refused {
+		if strings.EqualFold(r.Name, name) && now.Sub(r.At) < acmeRefusedHold {
+			return true
+		}
+	}
+	return false
+}
+
+// refuse notes names the authority refused (the mail host is never held:
+// without it there is no certificate, and its failure backs off anyway),
+// and drops the notes whose week is over.
+func (a *ACMESettings) refuse(host string, failed []acmecert.Skipped, now time.Time) {
+	keep := a.Refused[:0]
+	for _, r := range a.Refused {
+		if now.Sub(r.At) < acmeRefusedHold && !failedIn(failed, r.Name) {
+			keep = append(keep, r)
+		}
+	}
+	for _, f := range failed {
+		if !strings.EqualFold(f.Name, host) {
+			keep = append(keep, acmeRefused{Name: strings.ToLower(f.Name), At: now})
+		}
+	}
+	a.Refused = keep
+}
+
+func failedIn(f []acmecert.Skipped, name string) bool {
+	for _, s := range f {
+		if strings.EqualFold(s.Name, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // DirectoryURL is the ACME directory to use.
@@ -130,7 +192,9 @@ func (s *Server) port80Holder() (holder string, viaNginx bool) {
 func (s *Server) SetPublic80(on bool) { s.acme.public80.Store(on) }
 
 // acmeWanted works out the names the certificate should hold now.
-func (s *Server) acmeWanted(ctx context.Context) (names []string, skipped []acmecert.Skipped, err error) {
+// Names the authority refused within the last week are left out with the
+// reason.
+func (s *Server) acmeWanted(ctx context.Context, a ACMESettings) (names []string, skipped []acmecert.Skipped, err error) {
 	host := s.MailConfig(ctx).Hostname
 	if host == "" {
 		return nil, nil, errors.New("the mail server has no host name yet (Settings → Mail server)")
@@ -148,6 +212,19 @@ func (s *Server) acmeWanted(ctx context.Context) (names []string, skipped []acme
 		}
 	}
 	all, capped := acmecert.Wanted(host, list)
+	now := s.now()
+	var held []acmecert.Skipped
+	if len(a.Refused) > 0 && len(all) > 1 {
+		keep := all[:1] // the mail host is never held back
+		for _, n := range all[1:] {
+			if a.held(n, now) {
+				held = append(held, acmecert.Skipped{Name: n, Reason: acmeRefusedText})
+				continue
+			}
+			keep = append(keep, n)
+		}
+		all = keep
+	}
 	lookup := s.acme.Lookup
 	if lookup == nil {
 		lookup = func(ctx context.Context, n string) ([]netip.Addr, error) {
@@ -169,7 +246,7 @@ func (s *Server) acmeWanted(ctx context.Context) (names []string, skipped []acme
 		shown = append(shown, sk)
 	}
 	notHere = shown
-	return in, append(notHere, capped...), nil
+	return in, append(append(notHere, held...), capped...), nil
 }
 
 func sortDomainsByAge(d []*store.Domain) {
@@ -226,9 +303,30 @@ func acmeDue(a ACMESettings, cur *x509.Certificate, want []string, now time.Time
 	case cur.NotAfter.Sub(now) < acmecert.RenewBefore:
 		return true, "the certificate ends in less than 30 days"
 	case !acmecert.SameNames(cur.DNSNames, want):
+		// Names that were added are worth a new certificate at most once
+		// a day (a name that comes and goes, or one the authority keeps
+		// refusing, must not cost an order every hour); names that are
+		// only gone are dropped at once. "Fetch now" does not wait.
+		if namesAdded(cur.DNSNames, want) && !a.LastOK.IsZero() && now.Sub(a.LastOK) < acmeAddedEvery {
+			return false, ""
+		}
 		return true, "the names changed"
 	}
 	return false, ""
+}
+
+// namesAdded reports whether want holds a name the certificate has not.
+func namesAdded(have, want []string) bool {
+	in := map[string]bool{}
+	for _, n := range have {
+		in[strings.ToLower(n)] = true
+	}
+	for _, n := range want {
+		if !in[strings.ToLower(n)] {
+			return true
+		}
+	}
+	return false
 }
 
 // RunACME keeps the certificate current while the panel runs: once an hour
@@ -275,7 +373,11 @@ func (s *Server) acmeRound(ctx context.Context, force, wait bool) (bool, error) 
 	if holder, _ := s.port80Holder(); holder != "" {
 		return false, s.acmeFailed(ctx, a, "port 80 is held by "+holder+"; EmailZit cannot answer the certificate authority there", false)
 	}
-	want, skipped, err := s.acmeWanted(ctx)
+	if force {
+		// "Fetch now" tries the names the authority refused again
+		a.Refused = nil
+	}
+	want, skipped, err := s.acmeWanted(ctx, a)
 	if err != nil {
 		return false, s.acmeFailed(ctx, a, err.Error(), false)
 	}
@@ -319,6 +421,7 @@ func (s *Server) acmeRound(ctx context.Context, force, wait bool) (bool, error) 
 		for _, f := range res.Failed {
 			a.Skipped = append(a.Skipped, acmecert.Skipped{Name: f.Name, Reason: "the certificate authority refused it: " + f.Reason})
 		}
+		a.refuse(want[0], res.Failed, now)
 	}
 	if err != nil {
 		if d := acmecert.RetryAfter(err); d > 0 {
@@ -444,6 +547,7 @@ func (s *Server) handleACMESave(w http.ResponseWriter, r *http.Request) {
 		// another authority: its own account, and a fresh start
 		a.AccountKey, a.AccountURL, a.AccountDir = "", "", ""
 		a.Failures, a.NextTry, a.LastErr, a.Warned = 0, time.Time{}, "", false
+		a.Refused = nil
 	}
 	if !a.On {
 		a.NextTry, a.Failures, a.Warned = time.Time{}, 0, false
@@ -519,6 +623,7 @@ func (s *Server) acmeStore(ctx context.Context, run ACMESettings) error {
 	cur := s.acmeSettings(ctx)
 	cur.LastTry, cur.LastOK, cur.LastErr = run.LastTry, run.LastOK, run.LastErr
 	cur.Failures, cur.NextTry, cur.Names, cur.Skipped, cur.Warned = run.Failures, run.NextTry, run.Names, run.Skipped, run.Warned
+	cur.Refused = run.Refused
 	if cur.Directory == run.Directory {
 		cur.AccountKey, cur.AccountURL, cur.AccountDir = run.AccountKey, run.AccountURL, run.AccountDir
 	}

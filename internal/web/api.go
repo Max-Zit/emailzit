@@ -438,17 +438,19 @@ func (s *Server) apiCustomers(w http.ResponseWriter, r *http.Request) {
 	if limit > 500 {
 		limit = 500
 	}
+	// A link sees only the customers it serves (E13), and the query itself
+	// leaves the others out: filtered afterwards, the cursor of a page
+	// named the last customer of the WHOLE list, which told an assigned
+	// link the name and UUID of a customer of someone else (review of
+	// 2026-12-24, E-R2).
 	list, err := s.store.Customers(r.Context(), store.CustomerFilter{Query: r.URL.Query().Get("q"), Status: r.URL.Query().Get("status"),
-		Limit: limit, After: r.URL.Query().Get("cursor")})
+		Limit: limit, After: r.URL.Query().Get("cursor"), Link: s.apiLink(r)})
 	if err != nil {
 		s.apiInternal(w, r, err)
 		return
 	}
 	out := []apiCustomer{}
 	for _, c := range list {
-		if !s.apiServes(r, c.ID) {
-			continue // an assigned link sees only its own customers (E13)
-		}
 		out = append(out, s.toAPICustomer(r.Context(), c))
 	}
 	res := map[string]any{"items": out}
@@ -526,6 +528,19 @@ func (s *Server) apiCustomerCreate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "invalid", "unknown package", "package")
 		return
+	}
+	// A link that serves only its own customers may bring the UUID of its
+	// customer (the same UUID in both products, P1) only while that UUID
+	// is unknown here: not a customer, and not named as the customer of a
+	// website by another HostZit. The customer is then that link's alone,
+	// and no link for all customers serves it (LinkServes), so a UUID of
+	// another HostZit's customer gains nothing (review of 2026-12-24,
+	// E-R9). Without an id the UUID is made here, as for everyone.
+	if l := s.apiLink(r); l != nil && !l.ScopeAll && in.ID != "" {
+		if s.store.CustomerNamedByOtherLink(r.Context(), strings.ToLower(in.ID), l.ID) {
+			apiError(w, http.StatusConflict, "conflict", "this customer ID belongs to a customer of another HostZit", "id")
+			return
+		}
 	}
 	c, err := s.store.CreateCustomer(r.Context(), store.NewCustomer{ID: in.ID, ExternalID: in.ExternalID, Name: in.Name, Email: in.Email, PackageID: p.ID})
 	if err != nil {

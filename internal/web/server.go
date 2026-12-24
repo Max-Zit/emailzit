@@ -46,6 +46,8 @@ type Server struct {
 	// hosted remembers for a few minutes which domains HostZit hosts (the
 	// relay asks for every message).
 	hosted hostedCache
+	// linkTransports are the HTTP transports of the HostZit links.
+	linkTransports linkTransports
 	// testMail remembers when a domain last sent a test message (one a
 	// minute, so the page cannot be used to send more).
 	testMail struct {

@@ -49,6 +49,7 @@
       <legend>{{$.T "Which customers this link serves"}}</legend>
       <label class="check"><input type="radio" name="scope" value="all" {{if $l.ScopeAll}}checked{{end}}>{{$.T "All customers of this server"}}</label>
       <label class="check"><input type="radio" name="scope" value="assigned" {{if not $l.ScopeAll}}checked{{end}}>{{$.T "Only the customers chosen here (a HostZit of one client)"}}</label>
+      <p class="small muted">{{$.T "A customer chosen for a link of one client is served by that link alone: a link for all customers leaves it out."}}</p>
       {{$assigned := .Assigned}}
       <label>{{$.T "Customers"}}<select name="customer" multiple size="6">{{range $.Data.All}}<option value="{{.ID}}" {{if index $assigned .ID}}selected{{end}}>{{.Name}}</option>{{end}}</select>
         <small>{{$.T "With \"only the customers chosen here\" its token reads, changes and opens one-time links only for them, its relay takes only their domains, and DNS is written only for them. Everything else answers as if it did not exist."}}</small></label>

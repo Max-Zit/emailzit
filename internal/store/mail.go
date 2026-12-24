@@ -344,6 +344,10 @@ type CustomerFilter struct {
 	Status string
 	Limit  int    // 0 = 200, at most 500; All = every row
 	After  string // name|id of the last row of the previous page
+	// Link, when set, keeps only the customers that HostZit link serves
+	// (the same rule as LinkServes, in the query: a page then holds as
+	// many rows as asked for, and its cursor names a customer of the link).
+	Link *HostZitLink
 }
 
 // Customers lists customers, ordered by name.
@@ -364,6 +368,15 @@ func (s *Store) Customers(ctx context.Context, f CustomerFilter) ([]*Customer, e
 	if f.Status != "" {
 		args = append(args, f.Status)
 		q += fmt.Sprintf(` AND c.status=$%d`, len(args))
+	}
+	if l := f.Link; l != nil {
+		args = append(args, l.ID)
+		if l.ScopeAll {
+			q += fmt.Sprintf(` AND NOT EXISTS (SELECT 1 FROM hostzit_link_customers lc JOIN hostzit_links o ON o.id = lc.link_id
+				WHERE lc.customer_id=c.id AND o.id <> $%d AND NOT o.scope_all)`, len(args))
+		} else {
+			q += fmt.Sprintf(` AND EXISTS (SELECT 1 FROM hostzit_link_customers lc WHERE lc.link_id=$%d AND lc.customer_id=c.id)`, len(args))
+		}
 	}
 	if f.After != "" {
 		name, id, _ := strings.Cut(f.After, "|")

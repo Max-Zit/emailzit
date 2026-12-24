@@ -214,7 +214,7 @@ func TestHostedDomain(t *testing.T) {
 		if name, ok := strings.CutPrefix(r.URL.Path, "/api/v1/dns/zones/"); ok {
 			// the proof record of a domain whose zone HostZit holds
 			name = strings.TrimSuffix(name, "/owned/emailzit")
-			if name != "shop.test" {
+			if name != "shop.test" && name != "known.test" {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
@@ -259,7 +259,9 @@ func TestHostedDomain(t *testing.T) {
 	}
 
 	// the same customer in both products (P1): its mail counts against its
-	// package here
+	// package here, once the public DNS shows that this HostZit holds the
+	// domain (naming a known customer proves nothing about the domain,
+	// E-R1)
 	if cust, ok, _ := s.HostedDomain(ctx, link.ID, "known.test"); !ok || cust != known {
 		t.Errorf("known.test gave %q, %v; want the customer of EmailZit", cust, ok)
 	}

@@ -123,7 +123,9 @@ func TestAPI(t *testing.T) {
 	r.RemoteAddr = "127.0.0.1:1"
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if w.Code != 303 || w.Header().Get("Location") != "/" || !strings.Contains(w.Header().Get("Set-Cookie"), "ezsession=") {
+	// a link from another site: the bounce page, not a 303 the browser
+	// would follow without the Strict session cookie
+	if w.Code != 200 || bounceTarget(w.Body.String()) != "/" || !strings.Contains(w.Header().Get("Set-Cookie"), "ezsession=") {
 		t.Fatalf("sso link: %d %v", w.Code, w.Header())
 	}
 	// a link works once

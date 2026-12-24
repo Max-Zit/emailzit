@@ -367,3 +367,35 @@ func TestFanoutWeight(t *testing.T) {
 		}
 	}
 }
+
+// fanoutWebStore is a fakeStore whose recipients lead to n addresses.
+type fanoutWebStore struct {
+	*fakeStore
+	n int
+}
+
+func (f fanoutWebStore) Fanout(context.Context, []string) (int, error) { return f.n, nil }
+
+// A website message whose alias alone leads to more addresses than the
+// hourly limit is refused for good and never counted as abuse, however
+// often the website tries.
+func TestWebAliasAloneOverALimit(t *testing.T) {
+	f := &fakeStore{l: store.SendLimits{CustomerID: "c", PerHour: 10, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}}
+	uid := 1000012
+	s := &Server{Store: fanoutWebStore{f, 25}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		PeerUID:  func(net.Conn) (int, error) { return uid, nil },
+		Dial:     func(context.Context) (net.Conn, error) { t.Fatal("the message reached Postfix"); return nil, nil },
+		Hostname: func(context.Context) string { return "mail.acme.test" },
+		MaxBytes: func(context.Context) int64 { return 1000 },
+	}
+	msg := "From: Shop <shop@acme.test>\nTo: all@acme.test\nSubject: news\n\nhi\n.\n"
+	for i := 0; i < AbuseThreshold+3; i++ {
+		_, err := s.process(context.Background(), uid, Request{Extract: true}, []byte(msg))
+		if !IsPermanent(err) || !strings.Contains(err.Error(), "25 recipients") || !strings.Contains(err.Error(), "limit of 10 recipients per hour") {
+			t.Fatalf("try %d: %v", i, err)
+		}
+	}
+	if f.refused != 0 || f.blocked {
+		t.Fatalf("counted as abuse: %d, blocked %v", f.refused, f.blocked)
+	}
+}

@@ -447,6 +447,10 @@ func validAddresses(list []string) ([]string, error) {
 func validLinkURL(raw string) (string, error) {
 	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
 	u, err := url.Parse(raw)
+	if err == nil && strings.EqualFold(u.Scheme, "http") {
+		//lint:ignore ST1005 a message for the page, translated as written
+		return "", errors.New("A link must use https://: over http:// the token would travel in plain text.")
+	}
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || len(raw) > 200 {
 		// the settings page shows this message to the administrator, in
 		// their language, so it is a sentence and not an error fragment

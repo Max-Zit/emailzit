@@ -207,6 +207,14 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		// An alias of this server counts as every address it leads to:
 		// Postfix expands it only after this check (store.Fanout).
 		n := in.n + weight(ctx, s.Store, s.Log, []string{req["recipient"]})
+		// A message that is above a limit ON ITS OWN can never go out. It is
+		// refused for good and not counted as abuse: a refusal for now would
+		// only make the client try again, and every try would count until
+		// the mailbox is blocked (AbuseThreshold).
+		if why, lim := l.AloneOver(n); why != "" {
+			s.Log.Warn("policy: one message above a sending limit on its own", "user", user, "limit", why, "recipients", n)
+			return "REJECT 5.7.1 " + upperFirst(store.AloneOverText(n, why, lim))
+		}
 		// The counts of send_log miss the messages other sessions have let
 		// through but not logged yet: those are added from the holds.
 		h := in.hold
@@ -311,4 +319,12 @@ func (s *Service) refuseOnce(ctx context.Context, key string, in instance, user 
 	s.count[key] = instance{n: in.n, rcpts: in.rcpts, seen: time.Now(), hold: in.hold, refused: true}
 	s.mu.Unlock()
 	return s.refuse(ctx, user, l, reason, action)
+}
+
+// upperFirst starts a sentence with a capital letter.
+func upperFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
 }

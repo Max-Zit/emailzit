@@ -74,6 +74,10 @@ func TestSharingAFolderAlsoWritesTheListOfSharedMailboxes(t *testing.T) {
 		for out, ok := range map[string]bool{
 			"doveadm(info@example.com): Error: Can't open mailbox Old: Mailbox doesn't exist: Old": true,
 			"doveadm(info@example.com): Error: Permission denied":                                  false,
+			// the owner of a terminated customer is no Dovecot user any more
+			"doveadm(info@example.com): Error: User doesn't exist":                            true,
+			"doveadm(info@example.com): Fatal: Unknown user":                                  true,
+			"doveadm(info@example.com): Error: userdb lookup failed: Internal error occurred": false,
 		} {
 			s.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
 				if len(args) > 1 && args[1] == "delete" {

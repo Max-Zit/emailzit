@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,6 +72,11 @@ func (s *Server) hostzitCall(ctx context.Context, l *store.HostZitLink, method, 
 	if l == nil || l.URL == "" {
 		return 0, nil, nil
 	}
+	// A link saved before the address had to be https (validLinkURL)
+	// never sends its token in plain text; the page says so (E-R5).
+	if !linkHTTPS(l.URL) {
+		return 0, nil, fmt.Errorf("the address of the link %s is not https; the token is not sent", l.URL)
+	}
 	tok, err := s.store.OpenSecret("hostzit.token", l.Token)
 	if err != nil {
 		return 0, nil, err
@@ -92,6 +98,10 @@ func (s *Server) hostzitCall(ctx context.Context, l *store.HostZitLink, method, 
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		s.log.Warn("HostZit answered with a redirect, which a link does not follow", "hostzit", l.URL, "status", resp.StatusCode, "location", resp.Header.Get("Location"))
+	}
+	s.linkRedirects.note(l.ID, resp.StatusCode, resp.Header.Get("Location"), s.now())
 	s.store.TouchHostZitLink(ctx, l.ID)
 	return resp.StatusCode, b, nil
 }
@@ -428,6 +438,8 @@ type linkView struct {
 	Customers []*store.Customer    // the customers of an assigned link
 	Assigned  map[string]bool      // their IDs, for the list of customers
 	Proofs    []proofView          // the website domains its relay asked about
+	PlainHTTP bool                 // the address is http: no call is made
+	Redirect  *linkRedirect        // the last answer was a redirect
 	Signin    *store.HostZitSignin // what its HostZit said about Sign in with HostZit
 }
 
@@ -482,7 +494,8 @@ func (s *Server) hostzitPage(ctx context.Context) *hostzitData {
 	d := &hostzitData{RelayPort: submit.RelayPort, RelayHost: s.MailConfig(ctx).Hostname}
 	signins, _ := s.store.HostZitSignins(ctx)
 	for _, l := range s.links(ctx) {
-		v := linkView{L: l, Assigned: map[string]bool{}, Proofs: s.relayProofs(ctx, l.ID)}
+		v := linkView{L: l, Assigned: map[string]bool{}, Proofs: s.relayProofs(ctx, l.ID),
+			PlainHTTP: !linkHTTPS(l.URL), Redirect: s.linkRedirects.get(l.ID)}
 		v.Signin = signins[l.ID]
 		s.refreshSigninSoon(ctx, l, v.Signin)
 		if ids, err := s.store.LinkCustomerIDs(ctx, l.ID); err == nil {
@@ -605,7 +618,7 @@ func (s *Server) handleHostZitScope(w http.ResponseWriter, r *http.Request) {
 // claim the IDs of the local accounts for its own customer and send their
 // websites' mail under that customer (review of 2026-12-24, E-R4).
 func (s *Server) apiWebUIDs(w http.ResponseWriter, r *http.Request) {
-	if !sameMachine(r) {
+	if !s.sameMachine(r) {
 		s.log.Warn("web-uids refused: the call does not come from this server", "ip", clientIP(r))
 		apiError(w, http.StatusForbidden, "forbidden", "hosting user IDs are taken only from a HostZit on this server", "")
 		return
@@ -721,6 +734,13 @@ func (s *Server) HostedDomain(ctx context.Context, linkID int64, domain string) 
 		if hzCust == "" {
 			hzCust = in.Customer.ID
 		}
+		// kept for good: a link that serves only its own customers may not
+		// later bring this UUID as a new customer of its own (E-R9)
+		if hzCust != "" {
+			if err := s.store.NoteNamedCustomer(ctx, l.ID, hzCust); err != nil {
+				s.log.Warn("the customer a HostZit named is not recorded", "hostzit", l.URL, "err", err)
+			}
+		}
 		live := !in.Suspended && (in.Status == "" || in.Status == "active")
 		// the customer counts only when it is the same customer here (P1)
 		// and when this link may serve it (E13)
@@ -822,7 +842,15 @@ func (s *Server) HostZitAddresses(ctx context.Context) []string {
 // handshake, and the panel has no proxy in front of its API, so the direct
 // peer is the caller. The interfaces of the machine are asked as well, when
 // the service may (a call to one address of the server from another one).
-func sameMachine(r *http.Request) bool {
+//
+// Behind 1:1 NAT the public address is on no interface of the machine: a
+// HostZit on this server that calls the public name comes back through
+// the router's hairpin with the PUBLIC address as its source. So the
+// server's own public addresses count too - the same ones ACME checks the
+// names against (publicAddrsAll) and the addresses the mail host name
+// resolves to, which is this server by definition. A HostZit on another
+// machine still has an address of its own and stays refused.
+func (s *Server) sameMachine(r *http.Request) bool {
 	peer, ok := netacl.AddrOf(r.RemoteAddr)
 	if !ok {
 		return false
@@ -835,14 +863,89 @@ func sameMachine(r *http.Request) bool {
 			return true
 		}
 	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return false
-	}
-	for _, a := range addrs {
-		if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == peer {
-			return true
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, a := range addrs {
+			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr().Unmap() == peer {
+				return true
+			}
 		}
 	}
-	return false
+	return slices.Contains(s.ownPublicAddrs(r.Context()), peer)
+}
+
+// ownPublicAddrs are the public addresses of this server: those of its
+// interfaces and those its mail host name resolves to (1:1 NAT).
+func (s *Server) ownPublicAddrs(ctx context.Context) []netip.Addr {
+	mine := publicAddrsAll()
+	if s.acme.Mine != nil {
+		mine = s.acme.Mine()
+	}
+	host := strings.ToLower(s.MailConfig(ctx).Hostname)
+	if host == "" {
+		return mine
+	}
+	lookup := s.acme.Lookup
+	if lookup == nil {
+		lookup = func(ctx context.Context, n string) ([]netip.Addr, error) {
+			return net.DefaultResolver.LookupNetIP(ctx, "ip", n)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if ips, err := lookup(ctx, host); err == nil {
+		for _, ip := range ips {
+			if ip = ip.Unmap(); ip.IsGlobalUnicast() && !ip.IsPrivate() {
+				mine = append(mine, ip)
+			}
+		}
+	}
+	return mine
+}
+
+// linkHTTPS tells whether a link's address is https (the only kind the
+// token is sent to).
+func linkHTTPS(u string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(u)), "https://")
+}
+
+// linkRedirects remembers, per link, the redirect its HostZit answered the
+// last call with. A link follows no redirect (the token goes only to the
+// link's own address), so such a call simply fails; without a line on the
+// page the administrator would only see mail and DNS quietly not working.
+// Any answer that is not a redirect clears it.
+type linkRedirects struct {
+	mu sync.Mutex
+	m  map[int64]linkRedirect
+}
+
+// linkRedirect is one redirect a HostZit answered with.
+type linkRedirect struct {
+	Status   int
+	Location string
+	At       time.Time
+}
+
+func (lr *linkRedirects) note(id int64, status int, location string, now time.Time) {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	if status < 300 || status >= 400 {
+		delete(lr.m, id)
+		return
+	}
+	if lr.m == nil {
+		lr.m = map[int64]linkRedirect{}
+	}
+	if len(location) > 200 {
+		location = location[:200]
+	}
+	lr.m[id] = linkRedirect{Status: status, Location: location, At: now}
+}
+
+func (lr *linkRedirects) get(id int64) *linkRedirect {
+	lr.mu.Lock()
+	defer lr.mu.Unlock()
+	if r, ok := lr.m[id]; ok {
+		return &r
+	}
+	return nil
 }

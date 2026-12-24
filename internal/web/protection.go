@@ -371,3 +371,9 @@ func (s *Server) handleCustomerOutbound(w http.ResponseWriter, r *http.Request) 
 	go s.publishAllDNS(context.WithoutCancel(r.Context()))
 	s.redirect(w, r, to, "Saved. Update the SPF records of the customer's domains (shown on each domain's page).")
 }
+
+// AdminNotice is notifyAdmins for the parts main wires up (the mail
+// helper's notices).
+func (s *Server) AdminNotice(ctx context.Context, key, subject, body string) {
+	s.notifyAdmins(ctx, key, subject, body)
+}

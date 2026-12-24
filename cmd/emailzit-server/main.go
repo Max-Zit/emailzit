@@ -191,7 +191,7 @@ func run() error {
 	srv.DataDir = *dataDir
 	srv.PublicWeb = *publicWeb
 	if mailHelperInstalled() {
-		srv.Mail = &web.HelperMail{C: &mailhelper.Client{Socket: mailhelper.Socket}}
+		srv.Mail = &web.HelperMail{C: &mailhelper.Client{Socket: mailhelper.Socket}, AdminNotice: srv.AdminNotice}
 	} else {
 		log.Warn("no mail helper on this system: the panels manage only the database (development)")
 	}

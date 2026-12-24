@@ -29,6 +29,8 @@
     {{end}}
     <div><dt>{{$.T "Sign in with HostZit"}}</dt><dd>{{with .Signin}}{{if .OK}}<span class="badge ok"><i></i>{{$.T "Offered to its customers"}}</span> <span class="mono small">{{.Issuer}}</span>{{else}}<span class="muted">{{$.T .Note}}</span>{{end}}{{else}}<span class="muted">{{$.T "Not asked yet"}}</span>{{end}}</dd></div>
   </dl>
+  {{if .PlainHTTP}}<p class="notice-warn">{{$.T "This address starts with http://. The token is never sent over plain http, so this link does nothing until its address is changed to https://."}}</p>{{end}}
+  {{with .Redirect}}<p class="notice-warn">{{$.T "HostZit answered the last call with a redirect (%d) to %s. A link follows no redirect, so that call failed: set the address of the link to the one HostZit really answers on." .Status .Location}} <small class="muted">{{$.Time .At}}</small></p>{{end}}
   {{if $l.RelayUser}}<p class="small muted">{{$.T "The websites of that HostZit send their mail to %s on port %d (STARTTLS) with this login. The password is only known to HostZit; a new pairing gives a new one." $.Data.RelayHost $.Data.RelayPort}}</p>{{end}}
   {{if .Proofs}}
   <h3>{{$.T "Mail of websites that have no mail on this server"}}</h3>

@@ -193,6 +193,13 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 	// an alias of this server counts as every address it leads to, because
 	// Postfix expands it only after this (store.Fanout).
 	n = fanout(ctx, s.Store, s.Log, p.rcpts)
+	// a message above a limit on its own can never go out: refused for
+	// good, and not counted as abuse (the website would try again and be
+	// blocked for it)
+	if why, lim := l.AloneOver(n); why != "" {
+		s.Log.Warn("submit: one message above a sending limit on its own", "uid", uid, "limit", why, "recipients", n)
+		return "", refuse("%s", store.AloneOverText(n, why, lim))
+	}
 	// send_log misses what parallel connections let through but have not
 	// logged yet: those recipients are held until this one is logged.
 	h := pend.Hold(sendcount.Web(uid), sendcount.Customer(l.CustomerID))

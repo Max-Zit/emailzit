@@ -154,7 +154,7 @@ func TestParallelSessions(t *testing.T) {
 // The abuse block fires at and above the threshold (parallel sessions
 // step over the exact number) and notifies once.
 func TestBlockAboveThreshold(t *testing.T) {
-	f := &fakeStore{l: store.SendLimits{MailboxID: "m", PerHour: 0, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}, refused: AbuseThreshold + 3}
+	f := &fakeStore{l: store.SendLimits{MailboxID: "m", PerHour: 1, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}, sent: 1, refused: AbuseThreshold + 3}
 	notices := 0
 	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{},
 		Blocked: func(a, r string) { notices++ }}
@@ -252,5 +252,34 @@ func TestAliasCountsAsItsAddresses(t *testing.T) {
 	// a plain address still fits
 	if a := rcpt("a3", "carol@else.example"); a != "DUNNO" {
 		t.Fatalf("a plain recipient: %s", a)
+	}
+}
+
+// TestAliasAloneOverALimit: an alias that alone leads to more addresses
+// than the hourly limit allows can never go out. It is refused for good
+// (5xx, the client stops) and the refusals do not count towards the abuse
+// block, however often the client tries.
+func TestAliasAloneOverALimit(t *testing.T) {
+	f := &fanoutStore{fakeStore: fakeStore{l: store.SendLimits{MailboxID: "m", CustomerID: "c", PerHour: 50, PerDay: 1000, CustomerPerHour: 1000, RcptPerMsg: 5}},
+		aliases: map[string]int{"all@a.test": 60}}
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{}}
+	ctx := context.Background()
+	for i := 0; i < AbuseThreshold+5; i++ {
+		r := req("RCPT", fmt.Sprintf("t%d", i), 0)
+		r["recipient"] = "all@a.test"
+		a := s.Decide(ctx, r)
+		if !strings.HasPrefix(a, "REJECT 5.7.1 ") || !strings.Contains(a, "60 recipients") || !strings.Contains(a, "limit of 50 recipients per hour") {
+			t.Fatalf("try %d: %s", i, a)
+		}
+	}
+	if f.refused != 0 || f.blocked {
+		t.Fatalf("counted as abuse: %d refusals, blocked %v", f.refused, f.blocked)
+	}
+	// an account-wide limit counts the same way
+	f.l.PerHour, f.l.CustomerPerHour = 100, 40
+	r := req("RCPT", "x", 0)
+	r["recipient"] = "all@a.test"
+	if a := s.Decide(ctx, r); !strings.Contains(a, "per hour for the whole account") {
+		t.Fatalf("customer limit: %s", a)
 	}
 }

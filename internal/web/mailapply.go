@@ -11,8 +11,14 @@ import (
 	"github.com/max-zit/emailzit/internal/store"
 )
 
-// HelperMail applies mail changes through the root mail helper.
-type HelperMail struct{ C *mailhelper.Client }
+// HelperMail applies mail changes through the root mail helper. AdminNotice
+// (set by main) passes on what the helper did on its own and the
+// administrators have to know (Valkey leaving its port); nil = logged by
+// the helper only.
+type HelperMail struct {
+	C           *mailhelper.Client
+	AdminNotice func(ctx context.Context, key, subject, body string)
+}
 
 // Apply writes the server-wide configuration.
 func (h *HelperMail) Apply(ctx context.Context, m MailSettings) error {
@@ -39,7 +45,16 @@ func (h *HelperMail) Apply(ctx context.Context, m MailSettings) error {
 			req.RelayUser, req.RelayPassword = m.RelayUser, m.relayPassword
 		}
 	}
-	return h.C.Call(ctx, req)
+	var res mailhelper.ApplyResult
+	if err := h.C.CallData(ctx, req, &res); err != nil {
+		return err
+	}
+	if h.AdminNotice != nil {
+		for _, n := range res.Notices {
+			h.AdminNotice(ctx, n.Key, n.Subject, n.Body)
+		}
+	}
+	return nil
 }
 
 // CustomerCreated makes the customer's mail directory.

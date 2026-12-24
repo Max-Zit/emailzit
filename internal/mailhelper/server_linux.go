@@ -56,6 +56,10 @@ type Server struct {
 	last *Request
 	// saneOn: Sanesecurity signatures wanted (last apply)
 	saneOn atomic.Bool
+	// valkeyWhy is the last reason Valkey kept its port (logged once)
+	valkeyWhy string
+	// notices wait for the answer to the next apply (under mu)
+	notices []Notice
 }
 
 // Serve listens on the socket until ctx ends.
@@ -158,9 +162,14 @@ func (s *Server) handle(ctx context.Context, c *net.UnixConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var data any
-	if req.Action == ActionQueue && req.Op == "list" {
+	switch {
+	case req.Action == ActionQueue && req.Op == "list":
 		data, err = s.queueList(ctx)
-	} else {
+	case req.Action == ActionApply:
+		if err = s.do(ctx, req); err == nil && len(s.notices) > 0 {
+			data, s.notices = ApplyResult{Notices: s.notices}, nil
+		}
+	default:
 		err = s.do(ctx, req)
 	}
 	if err != nil {
@@ -254,10 +263,19 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 	s.last = &last
 	sysResolver := s.systemResolverPossible(ctx)
 	// Valkey off the loopback port before Rspamd's files are written, so
-	// redis.conf names the socket only once the socket is there.
+	// redis.conf names the socket only once the socket is there - and the
+	// socket that is really in place when this apply moves nothing.
 	valkeySocket := ""
 	if rspamdInstalled() {
-		valkeySocket = s.ensureValkey(ctx)
+		var valkeyUndo func()
+		valkeySocket, valkeyUndo = s.valkeyTarget(ctx)
+		// an apply that fails after the move and leaves Rspamd's old file
+		// (127.0.0.1:6379) in place takes Valkey back to the port too
+		defer func() {
+			if err != nil {
+				s.settleValkey(ctx, valkeySocket, valkeyUndo)
+			}
+		}()
 	}
 	files, err := mailconf.Render(mailconf.Settings{Hostname: host, MaxMessageMB: r.MaxMessageMB, DBName: s.DBName,
 		CertFile: s.CertFile, KeyFile: s.KeyFile, Relay: relay, RelayUser: relayUser, RelayPassword: relayPass, ClamAV: clam, IPv4Only: r.IPv4Only, PolicySocket: s.policySocket(), Rspamd: rspamdInstalled(), ValkeySocket: valkeySocket,

@@ -412,3 +412,17 @@ type ImportResult struct {
 // PublicCertDir holds the panel's copy of the mail certificate (for the
 // public web listener on port 443).
 const PublicCertDir = "/var/lib/emailzit/tls"
+
+// Notice is something the administrators have to be told about that the
+// helper did on its own (the panel mails it and sends it over the other
+// channels). It comes with the answer to the next apply.
+type Notice struct {
+	Key     string `json:"key"`
+	Subject string `json:"subject"`
+	Body    string `json:"body"`
+}
+
+// ApplyResult is the data of the answer to an apply.
+type ApplyResult struct {
+	Notices []Notice `json:"notices,omitempty"`
+}

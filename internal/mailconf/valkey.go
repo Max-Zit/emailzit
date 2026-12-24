@@ -154,3 +154,8 @@ func PlanValkey(unit, unitFile string) (*ValkeySetup, error) {
 // valkeySocketRE is what a socket path may look like: it ends up in
 // quotes in Rspamd's configuration and on a line of Valkey's.
 var valkeySocketRE = regexp.MustCompile(`^/run/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/emailzit\.sock$`)
+
+// ValidValkeySocket tells whether a path is a socket EmailZit would have
+// written into its Valkey file (the root helper reads it back to learn
+// what is installed).
+func ValidValkeySocket(p string) bool { return valkeySocketRE.MatchString(p) }

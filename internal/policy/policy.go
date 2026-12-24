@@ -201,19 +201,32 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		in := s.count[key]
 		s.mu.Unlock()
 		rc := in.rcpts + 1
+		// The recipients past the per-message count are answered for now
+		// (452 4.5.3, as Postfix's own recipient limit does): the sending
+		// server delivers them in another message. A permanent answer would
+		// bounce them although the message is fine, and it is no attempt
+		// above a sending limit, so it does not count as abuse.
 		if rc > l.RcptPerMsg {
-			return s.refuseOnce(ctx, key, in, user, l, "recipients per message", fmt.Sprintf("REJECT 5.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg))
+			return fmt.Sprintf("452 4.5.3 Too many recipients (at most %d per message); send the others in another message", l.RcptPerMsg)
 		}
 		// An alias of this server counts as every address it leads to:
 		// Postfix expands it only after this check (store.Fanout).
-		n := in.n + weight(ctx, s.Store, s.Log, []string{req["recipient"]})
-		// A message that is above a limit ON ITS OWN can never go out. It is
-		// refused for good and not counted as abuse: a refusal for now would
-		// only make the client try again, and every try would count until
-		// the mailbox is blocked (AbuseThreshold).
+		w := weight(ctx, s.Store, s.Log, []string{req["recipient"]})
+		// A recipient that is above a limit ON ITS OWN (an alias that leads
+		// to more addresses than the limit, or any recipient while the limit
+		// is 0) can never go out. It is refused for good and not counted as
+		// abuse: a refusal for now would only make the client try again,
+		// and every try would count until the mailbox is blocked
+		// (AbuseThreshold).
+		if why, lim := l.AloneOver(w); why != "" {
+			s.Log.Warn("policy: one recipient above a sending limit on its own", "user", user, "limit", why, "recipients", w)
+			return "REJECT 5.7.1 " + upperFirst(store.RcptAloneOverText(req["recipient"], w, why, lim))
+		}
+		// A recipient that fits alone but not next to the ones before it is
+		// answered for now: in a message of its own it may well go out.
+		n := in.n + w
 		if why, lim := l.AloneOver(n); why != "" {
-			s.Log.Warn("policy: one message above a sending limit on its own", "user", user, "limit", why, "recipients", n)
-			return "REJECT 5.7.1 " + upperFirst(store.AloneOverText(n, why, lim))
+			return "452 4.5.3 " + upperFirst(store.MessageFullText(in.n, why, lim))
 		}
 		// The counts of send_log miss the messages other sessions have let
 		// through but not logged yet: those are added from the holds.
@@ -301,8 +314,8 @@ func (s *Service) refuse(ctx context.Context, user string, l *store.SendLimits, 
 }
 
 // refuseOnce records at most one refused attempt per SMTP transaction. One
-// message addressed to more recipients than the package allows is refused
-// for every one of them, and counting each refusal would block the mailbox
+// message whose recipients run past a sending limit is refused for every
+// one of them, and counting each refusal would block the mailbox
 // for abuse (AbuseThreshold) after a single honest mistake. The protection
 // against a mailbox that keeps TRYING is untouched: every new transaction
 // counts again.

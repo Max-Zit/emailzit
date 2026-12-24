@@ -516,7 +516,7 @@ func TestRelayUnknownDomainCountsAliases(t *testing.T) {
 	f.mu.Lock()
 	f.hour = 0
 	f.mu.Unlock()
-	if err := c.Rcpt("all@acme.test"); err == nil || !strings.Contains(err.Error(), "550") || !strings.Contains(err.Error(), "fewer recipients") {
+	if err := c.Rcpt("all@acme.test"); err == nil || !strings.Contains(err.Error(), "550") || !strings.Contains(err.Error(), "alone leads to") || strings.Contains(err.Error(), "fewer") {
 		t.Fatalf("an alias alone above the hourly limit: %v", err)
 	}
 	if err := c.Rcpt("two@acme.test"); err != nil {
@@ -543,4 +543,45 @@ func TestRelayUnknownDomainCountsAliases(t *testing.T) {
 	if len(sent) != 1 || sent[0].Rcpts != 2 {
 		t.Fatalf("relay_log for the domain holds %+v, want the two addresses of the alias", sent)
 	}
+}
+
+// TestRelayRunningTotalIsTemporary: a recipient that fits the account's
+// hourly limit alone but not next to the recipients before it is answered
+// for now (452 4.5.3), so the sending server delivers it in another
+// message; only a recipient above the limit on its own is refused for
+// good, wherever it stands, and a limit of 0 says the account may not send.
+func TestRelayRunningTotalIsTemporary(t *testing.T) {
+	f := &fakeRelayStore{pass: "s3cret", limits: store.SendLimits{CustomerPerHour: 12, RcptPerMsg: 10}}
+	st := fanoutRelayStore{f, map[string]int{"team@acme.test": 10, "all@acme.test": 13}}
+	got := make(chan string, 4)
+	addr := startRelayWith(t, f, got, 1<<20, func(s *RelayServer) { s.Store = st })
+	c := signedIn(t, addr, "s3cret")
+	if err := c.Mail("web@acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("team@acme.test"); err != nil {
+		t.Fatalf("the alias of ten: %v", err)
+	}
+	if err := c.Rcpt("team@acme.test"); err == nil || !strings.Contains(err.Error(), "452") || !strings.Contains(err.Error(), "4.5.3") || !strings.Contains(err.Error(), "another message") {
+		t.Fatalf("the alias again (20 of 12): %v", err)
+	}
+	if err := c.Rcpt("a@else.test"); err != nil {
+		t.Fatalf("an 11th address: %v", err)
+	}
+	if err := c.Rcpt("all@acme.test"); err == nil || !strings.Contains(err.Error(), "550") || !strings.Contains(err.Error(), "alone leads to 13") {
+		t.Fatalf("an alias above the limit on its own, third: %v", err)
+	}
+	if err := c.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.limits.CustomerPerHour = 0
+	f.mu.Unlock()
+	if err := c.Mail("web@acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Rcpt("a@else.test"); err == nil || !strings.Contains(err.Error(), "550") || !strings.Contains(err.Error(), "may not send") {
+		t.Fatalf("a limit of 0: %v", err)
+	}
+	_ = c.Quit()
 }

@@ -110,7 +110,10 @@ func (s *Server) startBackup(by string) bool {
 			s.backups.running = false
 			s.backups.mu.Unlock()
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+		// the time limit is a setting (six hours unless changed): a run it cuts
+		// names the customers it did not reach (runMailBackup)
+		limit := time.Duration(s.backupSettings(context.Background()).Mail.RunHours()) * time.Hour
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
 		defer cancel()
 		s.runBackup(ctx, by)
 	}()
@@ -124,7 +127,8 @@ func (s *Server) backupRunning() bool {
 }
 
 // runBackup writes one backup, prunes the old ones, copies it to SFTP and
-// records the outcome (audit log; an alert email when it fails).
+// records the outcome (audit log; a notice to the administrators when it
+// fails).
 func (s *Server) runBackup(ctx context.Context, by string) {
 	b := s.backupSettings(ctx)
 	start := s.now()
@@ -143,21 +147,50 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 			}
 		}
 	}
+	mailOK := true
 	if b.Mail.Enabled {
-		b.Mail = s.runMailBackup(ctx, b, by)
+		b.Mail, mailOK = s.runMailBackup(ctx, b, by)
+		if !mailOK {
+			// a run that left customers without a copy did not go through,
+			// whatever the console part did
+			b.LastOK = false
+			if b.LastError == "" {
+				b.LastError = clip("mail of the customers: "+b.Mail.LastError, 500)
+			}
+		}
 	}
-	fresh := s.backupSettings(ctx) // keep settings saved meanwhile
+	// The time limit may have ended ctx: what happened is recorded anyway,
+	// or a cut run would leave nothing behind but the log.
+	rec, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	fresh := s.backupSettings(rec) // keep settings saved meanwhile
 	fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastFile, fresh.LastSize, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastFile, b.LastSize, b.LastCopy
-	fresh.Mail = b.Mail
-	_ = s.store.SetSetting(ctx, settingBackup, fresh)
+	if b.Mail.Enabled {
+		m := b.Mail
+		fresh.Mail.ResumeAt, fresh.Mail.LastRun, fresh.Mail.LastCustomers, fresh.Mail.LastBytes = m.ResumeAt, m.LastRun, m.LastCustomers, m.LastBytes
+		fresh.Mail.LastError, fresh.Mail.LastFailed, fresh.Mail.LastNotReached = m.LastError, m.LastFailed, m.LastNotReached
+	}
+	_ = s.store.SetSetting(rec, settingBackup, fresh)
 	switch {
 	case err != nil:
 		s.log.Error("console backup failed", "err", err)
-		_ = s.store.Audit(ctx, by, "", "backup.failed", "settings", "console backup failed: "+b.LastError)
+		_ = s.store.Audit(rec, by, "", "backup.failed", "settings", "console backup failed: "+b.LastError)
+	case !mailOK:
+		_ = s.store.Audit(rec, by, "", "backup.failed", "settings", "console backup "+name+"; mail of the customers: "+b.Mail.LastError)
 	case b.LastCopy != "" && b.LastCopy != "ok":
-		_ = s.store.Audit(ctx, by, "", "backup.create", "settings", "console backup "+name+" ("+formatBytes(uint64(size))+"); copy failed: "+b.LastCopy) // #nosec G115 -- a file size
+		_ = s.store.Audit(rec, by, "", "backup.create", "settings", "console backup "+name+" ("+formatBytes(uint64(size))+"); copy failed: "+b.LastCopy) // #nosec G115 -- a file size
 	default:
-		_ = s.store.Audit(ctx, by, "", "backup.create", "settings", "console backup "+name+" ("+formatBytes(uint64(size))+")") // #nosec G115 -- a file size
+		_ = s.store.Audit(rec, by, "", "backup.create", "settings", "console backup "+name+" ("+formatBytes(uint64(size))+")") // #nosec G115 -- a file size
+	}
+	if !b.LastOK {
+		text := "The nightly backup did not go through.\n\n" + b.LastError + "\n"
+		if b.LastCopy != "" && b.LastCopy != "ok" {
+			text += b.LastCopy + "\n"
+		}
+		if b.Mail.Enabled && b.Mail.LastError != "" && !strings.Contains(b.LastError, b.Mail.LastError) {
+			text += "Mail of the customers: " + b.Mail.LastError + "\n"
+		}
+		s.notifyAdmins(rec, "backup-failed", "the nightly backup failed", text+"\nSettings -> Backup of the panel shows the details.\n")
 	}
 }
 
@@ -325,6 +358,14 @@ func (s *Server) handleBackupSave(w http.ResponseWriter, r *http.Request) {
 	b.Mail.Keep, _ = strconv.Atoi(r.FormValue("mail_keep"))
 	if b.Mail.Keep < 1 || b.Mail.Keep > 30 {
 		b.Mail.Keep = 3
+	}
+	if v := r.FormValue("mail_hours"); v != "" {
+		h, err := strconv.Atoi(v)
+		if err != nil || h < 1 || h > backupHoursMax {
+			s.redirectErr(w, r, back, "The nightly run may take 1 to 20 hours.")
+			return
+		}
+		b.Mail.Hours = h
 	}
 	switch p := r.FormValue("passphrase"); {
 	case p != "":

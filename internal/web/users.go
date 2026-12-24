@@ -148,7 +148,14 @@ type accountData struct {
 	Codes    []string
 	// First: a one-click customer who never chose a password (no current password asked)
 	First bool
+	// Acting: a HostZit administrator working in the customer's panel; the
+	// password and the second factor are not shown (and refused)
+	Acting bool
 }
+
+// actingRefused is what a HostZit administrator working in the panel reads
+// when the password or the second factor would change.
+const actingRefused = "You are working in this customer's panel as a HostZit administrator. The password and the two-factor sign-in stay the customer's own and cannot be changed here."
 
 func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	s.showAccount(w, r, http.StatusOK, &accountData{}, "")
@@ -162,7 +169,8 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 		return
 	}
 	d.Sessions, d.Current = list, sessionFrom(r).Hash
-	d.First = u.MustChangePassword && oneClick(r)
+	d.Acting = acting(r)
+	d.First = u.MustChangePassword && oneClick(r) && !d.Acting
 	p := &Page{Title: "My account", Nav: "account", Data: d}
 	if errMsg != "" {
 		p.Error = translate(s.lang(r, u), errMsg)
@@ -176,6 +184,11 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 // current password; everyone else needs it.
 func (s *Server) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if acting(r) {
+		s.audit(r, "account.password", "user:"+u.Username, "refused: a HostZit administrator working in the panel cannot change the password")
+		s.showAccount(w, r, http.StatusForbidden, &accountData{}, actingRefused)
+		return
+	}
 	first := u.MustChangePassword && oneClick(r)
 	if !first {
 		if _, err := s.store.CheckPassword(r.Context(), u.Username, r.FormValue("current")); err != nil {
@@ -208,6 +221,11 @@ func (s *Server) handleAccountPassword(w http.ResponseWriter, r *http.Request) {
 // authenticator code, so a forgotten open browser is not enough.
 func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 	u := userFrom(r)
+	if acting(r) {
+		s.audit(r, "2fa.recovery", "user:"+u.Username, "refused: a HostZit administrator working in the panel cannot change the two-factor sign-in")
+		s.showAccount(w, r, http.StatusForbidden, &accountData{}, actingRefused)
+		return
+	}
 	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
 	if err != nil {
 		s.serverError(w, r, err)

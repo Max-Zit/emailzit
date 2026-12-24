@@ -1,7 +1,7 @@
 {{template "app" .}}
 {{define "content"}}
 <h1>{{.T "My account"}}</h1>
-{{if .Data.First}}<div class="flash info" role="status">{{template "icon" "link"}}<span>{{.T "You came in with one click from your hosting panel. You need no password for that; choose one here only if you also want to sign in to EmailZit directly."}}</span></div>{{else if .User.MustChangePassword}}<div class="flash warn" role="alert">{{template "icon" "alert"}}<span>{{.T "Please choose your own password before you continue."}}</span></div>{{end}}
+{{if .Data.Acting}}<div class="flash info" role="status">{{template "icon" "link"}}<span>{{.T "You are working in this customer's panel as a HostZit administrator. The password and the two-factor sign-in stay the customer's own and cannot be changed here."}}</span></div>{{else if .Data.First}}<div class="flash info" role="status">{{template "icon" "link"}}<span>{{.T "You came in with one click from your hosting panel. You need no password for that; choose one here only if you also want to sign in to EmailZit directly."}}</span></div>{{else if .User.MustChangePassword}}<div class="flash warn" role="alert">{{template "icon" "alert"}}<span>{{.T "Please choose your own password before you continue."}}</span></div>{{end}}
 {{with .Data.Codes}}
 <section class="panel accent">
   <h2>{{$.T "New recovery codes"}}</h2>
@@ -10,6 +10,7 @@
   <p><button type="button" class="secondary" data-copy="ul.codes">{{template "icon" "copy"}}{{$.T "Copy"}}</button></p>
 </section>
 {{end}}
+{{if not .Data.Acting}}
 <section class="panel">
   <h2>{{if .Data.First}}{{.T "Choose a password"}}{{else}}{{.T "Change password"}}{{end}}</h2>
   <form method="post" action="/account/password" class="stack">
@@ -19,7 +20,9 @@
     <div><button class="primary">{{if .Data.First}}{{.T "Save password"}}{{else}}{{.T "Change password"}}{{end}}</button></div>
   </form>
 </section>
+{{end}}
 {{if not .User.MustChangePassword}}
+{{if not .Data.Acting}}
 <section class="panel">
   <h2>{{.T "Recovery codes"}}</h2>
   <p class="muted">{{.T "Make new recovery codes if you used most of them or think someone saw them. Enter a code from your authenticator app to confirm."}}</p>
@@ -28,6 +31,7 @@
     <button class="secondary">{{.T "Make new recovery codes"}}</button>
   </form>
 </section>
+{{end}}
 <section class="panel">
   <h2>{{.T "Active sessions"}}</h2>
   <div class="table-wrap"><table>

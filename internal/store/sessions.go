@@ -19,6 +19,12 @@ const (
 	// needs it: the provider may be the FullZit that asks to be connected,
 	// and a FullZit must not approve itself.
 	ViaCompany = "company"
+	// ViaActing marks a session opened by Sign in with HostZit for a HostZit
+	// administrator working in the customer's panel ("log in as" there,
+	// acting_admin in the assertion). It is not stopped by a first password
+	// like ViaSSO, but may neither choose the first password nor change
+	// the two-factor sign-in: that is the customer's own.
+	ViaActing = "acting"
 )
 
 // MFATimeout is how long a password-verified sign-in waits for the code.
@@ -34,7 +40,7 @@ type Session struct {
 	ExpiresAt time.Time
 	IP        string
 	UserAgent string
-	Via       string // how it was opened: "" (password), ViaSSO, ViaCompany
+	Via       string // how it was opened: "" (password), ViaSSO, ViaCompany, ViaActing
 }
 
 // CreateSession starts a session and returns the cookie value.

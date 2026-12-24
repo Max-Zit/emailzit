@@ -3,10 +3,13 @@ package web
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,27 +47,106 @@ import (
 // side, so it gets no button ("pair again").
 
 const (
+	// signinCookie is the name of the state cookie (__Host- on TLS, see
+	// flowCookieName).
 	signinCookie   = "ezhzsignin"
 	signinStart    = "/login/hostzit"
 	signinCallback = "/login/hostzit/callback"
 	signinTyp      = "hostzit-signin+jwt"
-	// signinTriesPerMinute: starts, and failed returns, per address and
-	// minute. Neither counts toward the block of the sign-in page: any web
-	// page can make a visitor's browser open these addresses.
+	// signinTriesPerMinute: starts, and returns, per address and minute,
+	// each counted before any work is done. Neither counts toward the block
+	// of the sign-in page: any web page can make a visitor's browser open
+	// these addresses.
 	signinTriesPerMinute = 20
 	// signinStale: a link's details older than this are asked for again
 	// when the sign-in page is shown (in the background).
 	signinStale = time.Hour
+	// signinStateTTL: how long a started sign-in may take; the start time
+	// is inside the signed cookie and the state is kept here as long.
+	signinStateTTL = 10 * time.Minute
+	// signinStatesMax: started sign-ins kept at once (the starts are
+	// limited per address; this only bounds the memory).
+	signinStatesMax = 50000
 )
 
 // The notes of a link whose HostZit does not offer the sign-in (Settings →
 // HostZit). label marks them for the catalogs.
 var (
-	signinNoteHand   = label("Linked by hand: pair again to offer Sign in with HostZit.")
-	signinNoteOld    = label("This HostZit does not offer Sign in with HostZit yet (HostZit 0.15 or later).")
-	signinNoteToken  = label("HostZit refuses this link's token: pair again.")
-	signinNoteAnswer = label("HostZit's answer about the sign-in cannot be used.")
+	signinNoteHand     = label("Linked by hand: pair again to offer Sign in with HostZit.")
+	signinNoteOld      = label("This HostZit does not offer Sign in with HostZit yet (HostZit 0.15 or later).")
+	signinNoteToken    = label("HostZit refuses this link's token: pair again.")
+	signinNoteAnswer   = label("HostZit's answer about the sign-in cannot be used.")
+	signinNoteInsecure = label("Sign in with HostZit needs a checked certificate: pair again with a pairing code, or give HostZit a valid certificate.")
+	signinNoteHost     = label("HostZit sends customers back to an address that is not this panel's host name: pair again.")
 )
+
+// signinStates are the started sign-ins: state → when it runs out. A
+// callback takes its state out on first use, so a cookie and its state
+// work once, even within the ten minutes.
+type signinStateStore struct {
+	mu sync.Mutex
+	m  map[string]time.Time
+}
+
+var signinStates = &signinStateStore{m: map[string]time.Time{}}
+
+// put keeps a new state; false when too many sign-ins are open.
+func (st *signinStateStore) put(state string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	for k, exp := range st.m {
+		if now.After(exp) {
+			delete(st.m, k)
+		}
+	}
+	if len(st.m) >= signinStatesMax {
+		return false
+	}
+	st.m[state] = now.Add(signinStateTTL)
+	return true
+}
+
+// take removes a state and reports whether it was there and still good.
+func (st *signinStateStore) take(state string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	exp, ok := st.m[state]
+	delete(st.m, state)
+	return ok && !now.After(exp)
+}
+
+// signinCertChecked reports whether the link's channel checks HostZit's
+// certificate (the usual way, or against the pinned key of the pairing).
+// A link that checks nothing must not carry a sign-in: whoever sits on the
+// path could answer the token call with an assertion of their own keys,
+// which the same unchecked channel delivered (review of 2026-12-24).
+func signinCertChecked(l *store.HostZitLink) bool {
+	if !l.Insecure {
+		return true
+	}
+	pin, err := base64.StdEncoding.DecodeString(l.Pin)
+	return err == nil && len(pin) == sha256.Size
+}
+
+// ownPanelHost reports whether host (host[:port] of an address HostZit
+// sends customers back to) is this panel's own address: the host name and
+// port other servers know it by (PublicPanelURL, which the pairing code
+// carried). The browser is never sent to another host on HostZit's word.
+func (s *Server) ownPanelHost(ctx context.Context, host string) bool {
+	own, err := url.Parse(s.PublicPanelURL(ctx))
+	if err != nil || own.Hostname() == "" {
+		return false
+	}
+	u := &url.URL{Host: host}
+	port, ownPort := u.Port(), own.Port()
+	if port == "" {
+		port = "443"
+	}
+	if ownPort == "" {
+		ownPort = "443"
+	}
+	return strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), own.Hostname()) && port == ownPort
+}
 
 // signinDetails is HostZit's answer to GET /api/v1/link/emailzit/signin.
 type signinDetails struct {
@@ -115,6 +197,10 @@ func (s *Server) refreshSignin(ctx context.Context, l *store.HostZitLink) (*stor
 		d.Note = signinNoteHand
 		return d, s.store.SaveHostZitSignin(ctx, d)
 	}
+	if !signinCertChecked(l) {
+		d.Note = signinNoteInsecure
+		return d, s.store.SaveHostZitSignin(ctx, d)
+	}
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	st, b, err := s.hostzitCall(cctx, l, http.MethodGet, "/api/v1/link/emailzit/signin", nil)
@@ -125,6 +211,10 @@ func (s *Server) refreshSignin(ctx context.Context, l *store.HostZitLink) (*stor
 		var det signinDetails
 		if json.Unmarshal(b, &det) != nil || det.check() != nil {
 			d.Note = signinNoteAnswer
+			break
+		}
+		if ru, err := url.Parse(det.RedirectURI); err != nil || !s.ownPanelHost(ctx, ru.Host) {
+			d.Note = signinNoteHost
 			break
 		}
 		keys, _ := json.Marshal(det.JWKS)
@@ -183,7 +273,7 @@ func (s *Server) signinButtons(ctx context.Context) []signinButton {
 		}
 		d := known[l.ID]
 		s.refreshSigninSoon(ctx, l, d)
-		if d != nil && d.OK {
+		if d != nil && d.OK && signinCertChecked(l) {
 			host := d.Issuer
 			if u, err := url.Parse(d.Issuer); err == nil && u.Host != "" {
 				host = u.Hostname()
@@ -194,8 +284,8 @@ func (s *Server) signinButtons(ctx context.Context) []signinButton {
 	return out
 }
 
-// signinLimited counts one try of the address (starts and failed returns
-// apart) and reports whether it is over the limit.
+// signinLimited counts one try of the address (starts and returns apart)
+// and reports whether it is over the limit.
 func (s *Server) signinLimited(kind string, r *http.Request) bool {
 	return !s.apiRate.allowN("hzsignin-"+kind+":"+clientIP(r), s.now(), signinTriesPerMinute)
 }
@@ -229,8 +319,14 @@ func (s *Server) handleSigninStart(w http.ResponseWriter, r *http.Request) {
 	}
 	next := safeNext(r.FormValue("next"))
 	// the state cookie must be set on the host HostZit sends the customer
-	// back to (the address HostZit knows for this link)
-	ru, _ := url.Parse(d.RedirectURI)
+	// back to (the address HostZit knows for this link), and that is only
+	// ever one of this panel's own (refreshSignin refuses others; checked
+	// again here so a stored answer can never send the browser away)
+	ru, err := url.Parse(d.RedirectURI)
+	if err != nil || !s.ownPanelHost(r.Context(), ru.Host) {
+		s.redirectErr(w, r, "/login", "Sign in with HostZit is not available right now.")
+		return
+	}
 	if !strings.EqualFold(ru.Host, r.Host) {
 		if r.FormValue("h") != "" {
 			s.redirectErr(w, r, "/login", "Open this panel at the address HostZit knows it by to sign in with HostZit.")
@@ -240,10 +336,19 @@ func (s *Server) handleSigninStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, nonce, verifier := auth.RandomToken(24), auth.RandomToken(24), oauth2.GenerateVerifier()
-	v := strings.Join([]string{state, nonce, verifier, strconv.FormatInt(l.ID, 10), d.ClientID, next}, "|")
+	now := s.now()
+	if !signinStates.put(state, now) {
+		s.log.Warn("Sign in with HostZit: too many sign-ins open at once")
+		s.redirectErr(w, r, "/login", "Sign in with HostZit is not available right now.")
+		return
+	}
+	// the start time is inside the signed value: a cookie is good for
+	// signinStateTTL whatever the browser does with MaxAge
+	v := strings.Join([]string{state, nonce, verifier, strconv.FormatInt(l.ID, 10), d.ClientID, strconv.FormatInt(now.Unix(), 10), next}, "|")
 	// Lax: HostZit's redirect back is a top-level GET from another site
-	// #nosec G124 -- Secure whenever the request came over TLS
-	http.SetCookie(w, &http.Cookie{Name: signinCookie, Value: url.QueryEscape(v + "|" + stateMAC("hostzit|"+v)), Path: signinStart, MaxAge: 600, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
+	// #nosec G124 -- Secure whenever the request came over TLS (then __Host-)
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName(r, signinCookie), Value: url.QueryEscape(v + "|" + stateMAC("hostzit|"+v)), Path: "/",
+		MaxAge: int(signinStateTTL.Seconds()), HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 	q := url.Values{"response_type": {"code"}, "client_id": {d.ClientID}, "redirect_uri": {d.RedirectURI}, "scope": {"openid"},
 		"state": {state}, "nonce": {nonce}, "code_challenge": {oauth2.S256ChallengeFromVerifier(verifier)}, "code_challenge_method": {"S256"}}
 	http.Redirect(w, r, d.AuthorizeURL+"?"+q.Encode(), http.StatusSeeOther)
@@ -266,14 +371,17 @@ func (s *Server) handleSigninCallback(w http.ResponseWriter, r *http.Request) {
 	refuse := func(reason, msg string) {
 		s.log.Warn("Sign in with HostZit refused", "ip", ip, "reason", reason)
 		s.auditAs(r, "-", "login.failed", who, "Sign in with HostZit: %s", reason)
-		if s.signinLimited("fail", r) {
-			msg = label("Too many attempts. Try again in a minute.")
-		}
 		s.bounceErr(w, r, "/login", msg)
 	}
-	ck, err := r.Cookie(signinCookie)
-	// #nosec G124 -- Secure whenever the request came over TLS
-	http.SetCookie(w, &http.Cookie{Name: signinCookie, Path: signinStart, MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
+	// Every return counts, before anything is looked at or HostZit is
+	// asked: the limit must stop the work, not follow it.
+	if s.signinLimited("back", r) {
+		s.bounceErr(w, r, "/login", "Too many attempts. Try again in a minute.")
+		return
+	}
+	ck, err := r.Cookie(flowCookieName(r, signinCookie))
+	// #nosec G124 -- Secure whenever the request came over TLS (then __Host-)
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName(r, signinCookie), Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 	if err != nil {
 		refuse("no sign-in was started here, or it took too long", label("Sign in with HostZit failed."))
 		return
@@ -284,16 +392,31 @@ func (s *Server) handleSigninCallback(w http.ResponseWriter, r *http.Request) {
 		refuse("invalid state", label("Sign in with HostZit failed."))
 		return
 	}
-	parts := strings.SplitN(raw[:i], "|", 6)
-	if len(parts) != 6 || !hmac.Equal([]byte(r.FormValue("state")), []byte(parts[0])) {
+	parts := strings.SplitN(raw[:i], "|", 7)
+	if len(parts) != 7 || !hmac.Equal([]byte(r.FormValue("state")), []byte(parts[0])) {
 		refuse("invalid state", label("Sign in with HostZit failed."))
 		return
 	}
-	nonce, verifier, clientID, next := parts[1], parts[2], parts[4], safeNext(parts[5])
+	issued, err := strconv.ParseInt(parts[5], 10, 64)
+	if age := s.now().Sub(time.Unix(issued, 0)); err != nil || age > signinStateTTL || age < -time.Minute {
+		refuse("the sign-in took too long", label("Sign in with HostZit failed."))
+		return
+	}
+	// single use: the first return with this state takes it, a replay of
+	// the same cookie and state finds nothing
+	if !signinStates.take(parts[0], s.now()) {
+		refuse("the sign-in was already used, or this server restarted since it began", label("Sign in with HostZit failed."))
+		return
+	}
+	nonce, verifier, clientID, next := parts[1], parts[2], parts[4], safeNext(parts[6])
 	linkID, _ := strconv.ParseInt(parts[3], 10, 64)
 	l, err := s.store.HostZitLinkByID(ctx, linkID)
 	if err != nil || !l.Paired() {
 		refuse("the link is gone", label("Sign in with HostZit failed."))
+		return
+	}
+	if !signinCertChecked(l) {
+		refuse("the link no longer checks HostZit's certificate", label("Sign in with HostZit failed."))
 		return
 	}
 	who = "hostzit:" + strconv.FormatInt(l.ID, 10)
@@ -367,10 +490,36 @@ func (s *Server) handleSigninCallback(w http.ResponseWriter, r *http.Request) {
 		s.auditFor(r, c.ID, "hostzit:"+host, "customer.login.create", "customer:"+c.ID, "panel login %s made for a sign-in with HostZit", u.Username)
 	}
 	how := "Sign in with HostZit " + host
+	// "log in as" on HostZit: an administrator, not the customer. The
+	// session is marked as such (ViaActing): it works in the panel like the
+	// customer's, but may not choose the first password or change the
+	// two-factor sign-in (users.go), which only the customer may do.
+	via := store.ViaSSO
 	if cl.ActingAdmin != "" {
+		via = store.ViaActing
 		how += ", HostZit administrator " + trimLen(cl.ActingAdmin, 60) + " working in the customer's panel"
 	}
-	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Via: store.ViaSSO}
+	// A login whose customer set up EmailZit's own two-factor sign-in keeps
+	// it: unless HostZit says the sign-in there used a second factor too
+	// ("otp" in amr), EmailZit asks for its own code. An administrator
+	// working in the panel (amr empty) therefore cannot open such a login
+	// this way; the one-click link from HostZit's administration stays
+	// their path.
+	if u.TOTPEnabled && !s.DevNo2FA && !slices.Contains(cl.AMR, "otp") {
+		t, mx, err := s.store.CreateSession(ctx, u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
+		if err == nil {
+			err = s.store.SetSessionVia(ctx, mx, via)
+		}
+		if err != nil {
+			s.serverError(w, r, err)
+			return
+		}
+		s.auditAs(r, u.Username, "login.step", "user:"+u.Username, "%s: EmailZit's own second factor follows", how)
+		s.setSessionCookie(w, r, t, store.MFATimeout)
+		s.bounce(w, r, "/login/2fa?next="+url.QueryEscape(next))
+		return
+	}
+	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent(), Via: via}
 	if s.finishLogin(w, r, x, u, how) {
 		s.bounce(w, r, next)
 	}
@@ -404,10 +553,11 @@ func (s *Server) customerPanelLogin(ctx context.Context, c *store.Customer) (*st
 // signinClaims are the claims of an assertion besides the registered ones.
 type signinClaims struct {
 	jwt.Claims
-	Customer    string `json:"customer_id"`
-	Link        string `json:"link"`
-	Nonce       string `json:"nonce"`
-	ActingAdmin string `json:"acting_admin"`
+	Customer    string   `json:"customer_id"`
+	Link        string   `json:"link"`
+	Nonce       string   `json:"nonce"`
+	ActingAdmin string   `json:"acting_admin"`
+	AMR         []string `json:"amr"`
 }
 
 // verifySigninAssertion checks an assertion of the link's HostZit: ES256

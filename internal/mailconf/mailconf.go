@@ -47,6 +47,9 @@ type Settings struct {
 	AuthPolicyToken string
 	// Rspamd is installed: milter, DKIM signing, spam to Junk.
 	Rspamd bool
+	// ValkeySocket is the unix socket Valkey listens on (valkey.go);
+	// empty = the loopback port, where an older setup still has it.
+	ValkeySocket string
 	// ClamAV is installed and switched on: Rspamd sends every message to it.
 	ClamAV bool
 	// IPv4Only: mail to other servers goes over IPv4 only (the server has

@@ -4,6 +4,7 @@ package mailhelper
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -64,6 +65,26 @@ func TestSharingAFolderAlsoWritesTheListOfSharedMailboxes(t *testing.T) {
 		}
 		if len(cmds) != 2 || !strings.HasPrefix(cmds[0], "doveadm acl delete ") || cmds[1] != "doveadm acl recalc -u info@example.com" {
 			t.Fatalf("commands: %q", cmds)
+		}
+	})
+
+	t.Run("a folder the owner deleted counts as closed, any other refusal does not", func(t *testing.T) {
+		keep := s.Run
+		defer func() { s.Run = keep }()
+		for out, ok := range map[string]bool{
+			"doveadm(info@example.com): Error: Can't open mailbox Old: Mailbox doesn't exist: Old": true,
+			"doveadm(info@example.com): Error: Permission denied":                                  false,
+		} {
+			s.Run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+				if len(args) > 1 && args[1] == "delete" {
+					return []byte(out), errors.New("exit status 68")
+				}
+				return nil, nil
+			}
+			err := s.share(ctx, Request{Action: ActionShare, Owner: "info@example.com", With: "ana@example.com", Folder: "Old"})
+			if (err == nil) != ok {
+				t.Errorf("%q: err %v", out, err)
+			}
 		}
 	})
 

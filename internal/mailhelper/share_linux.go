@@ -39,7 +39,7 @@ func (s *Server) share(ctx context.Context, r Request) error {
 	}
 	if r.Rights == "" {
 		out, err := s.Run(ctx, "doveadm", "acl", "delete", "-u", owner, folder, "user="+with)
-		if err != nil {
+		if err != nil && !folderGone(out) {
 			return fmt.Errorf("doveadm acl delete: %s", firstLine(out, err))
 		}
 		s.recalcShares(ctx, owner)
@@ -68,4 +68,13 @@ func (s *Server) recalcShares(ctx context.Context, owner string) {
 	if out, err := s.Run(ctx, "doveadm", "acl", "recalc", "-u", owner); err != nil {
 		s.Log.Warn("the list of shared folders was not written again", "owner", owner, "err", firstLine(out, err))
 	}
+}
+
+// folderGone tells whether doveadm refused because the folder itself is
+// no longer there (the owner deleted it in a mail program). The rights
+// went with the folder, so there is nothing left to close: answering an
+// error here would keep the share in the panel for good, and a mailbox
+// with such a share could never be deleted.
+func folderGone(out []byte) bool {
+	return strings.Contains(string(out), "Mailbox doesn't exist")
 }

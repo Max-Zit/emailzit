@@ -16,6 +16,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Share rights.
@@ -102,6 +104,60 @@ func (s *Store) RemoveShare(ctx context.Context, sc Scope, ownerID, withID, fold
 		return nil, nil, ErrNotFound
 	}
 	return owner, with, nil
+}
+
+// ShareOf finds one share and both mailboxes, without changing anything:
+// the panel closes the share at the mail server FIRST and removes the row
+// only when that worked (RemoveShare), so access somebody took away is
+// never still open in Dovecot while the panel no longer lists it.
+func (s *Store) ShareOf(ctx context.Context, sc Scope, ownerID, withID, folder string) (*Mailbox, *Mailbox, error) {
+	owner, err := s.MailboxByID(ctx, sc, ownerID)
+	if err != nil {
+		return nil, nil, err
+	}
+	with, err := s.MailboxByID(ctx, sc, withID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var one int
+	err = s.db.QueryRow(ctx, `SELECT 1 FROM mailbox_shares WHERE owner_id=$1 AND with_id=$2 AND folder=$3`, owner.ID, with.ID, folder).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return owner, with, nil
+}
+
+// SharesGoingAway lists the shares that end when a mailbox (mailboxID) or
+// a whole domain (domainID) is deleted: those where it owns the folder
+// and those where it was let in. The database drops the rows by itself
+// (ON DELETE CASCADE); the rights in Dovecot's ACL files do not go with
+// them, and a mailbox made later with the same address would find the
+// other mailbox's folder open. So the panel closes these first.
+func (s *Store) SharesGoingAway(ctx context.Context, sc Scope, mailboxID, domainID string) ([]Share, error) {
+	if (mailboxID != "" && !ValidID(mailboxID)) || (domainID != "" && !ValidID(domainID)) || (mailboxID == "") == (domainID == "") {
+		return nil, ErrNotFound
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+shareCols+`
+		WHERE ($3 = '' OR o.customer_id::text = $3)
+		  AND ( ($1 <> '' AND (o.id::text = $1 OR w.id::text = $1))
+		     OR ($2 <> '' AND (o.domain_id::text = $2 OR w.domain_id::text = $2)) )
+		ORDER BY o.address, s.folder, w.address`, mailboxID, domainID, sc.CustomerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Share
+	for rows.Next() {
+		var x Share
+		if err := rows.Scan(&x.OwnerID, &x.OwnerAddress, &x.WithID, &x.WithAddress, &x.Folder, &x.Rights); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
 }
 
 const shareCols = `o.id, o.address, w.id, w.address, s.folder, s.rights

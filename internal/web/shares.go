@@ -14,6 +14,8 @@ package web
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/max-zit/emailzit/internal/store"
@@ -47,18 +49,50 @@ func (s *Server) handleMailboxShareDelete(w http.ResponseWriter, r *http.Request
 	}
 	back := "/mailboxes/" + m.ID
 	folder := r.FormValue("folder")
-	owner, with, err := s.store.RemoveShare(r.Context(), scopeOf(r), m.ID, r.FormValue("with"), folder)
+	// The mail server first, the row second: if the helper fails, the share
+	// stays listed - and open, which is the truth - so it can be closed
+	// again from here. The other order left it open in Dovecot with nothing
+	// in the panel to take it away.
+	owner, with, err := s.store.ShareOf(r.Context(), scopeOf(r), m.ID, r.FormValue("with"), folder)
 	if err != nil {
 		s.redirectErr(w, r, back, storeErr(err))
 		return
 	}
 	if err := s.applyShare(r.Context(), owner, with, folder, ""); err != nil {
 		s.log.Error("closing a shared folder", "owner", owner.Address, "with", with.Address, "err", err)
-		s.redirectErr(w, r, back, "The share is removed here, but the mail server did not take it; try again.")
+		s.redirectErr(w, r, back, "The mail server did not close the shared folder, so it is still open; try again.")
+		return
+	}
+	if _, _, err := s.store.RemoveShare(r.Context(), scopeOf(r), owner.ID, with.ID, folder); err != nil && !errors.Is(err, store.ErrNotFound) {
+		// closed in Dovecot, still listed here: the next start would open
+		// it again, so say so instead of "Saved."
+		s.log.Error("removing a closed share", "owner", owner.Address, "with", with.Address, "err", err)
+		s.redirectErr(w, r, back, "The mail server closed the shared folder, but the panel could not forget it; try again.")
 		return
 	}
 	s.audit(r, "mailbox.share", "mailbox:"+owner.Address, "folder %q is no longer shared with %s", folder, with.Address)
 	s.redirect(w, r, back, "Saved.")
+}
+
+// closeSharesGoingAway closes, at the mail server, every share that ends
+// with a mailbox or a domain that is about to be deleted (store
+// SharesGoingAway). An error means: do not delete - the rows would go and
+// the rights would stay in the ACL files, ready for the next mailbox that
+// gets the same address.
+func (s *Server) closeSharesGoingAway(ctx context.Context, sc store.Scope, mailboxID, domainID string) error {
+	if s.Mail == nil {
+		return nil
+	}
+	list, err := s.store.SharesGoingAway(ctx, sc, mailboxID, domainID)
+	if err != nil {
+		return err
+	}
+	for _, x := range list {
+		if err := s.Mail.Share(ctx, x.OwnerAddress, x.WithAddress, x.Folder, ""); err != nil {
+			return fmt.Errorf("closing %s of %s for %s: %w", x.Folder, x.OwnerAddress, x.WithAddress, err)
+		}
+	}
+	return nil
 }
 
 // applyShare hands one share to the mail helper (empty rights remove it).

@@ -191,7 +191,11 @@ func run() error {
 	srv.DataDir = *dataDir
 	srv.PublicWeb = *publicWeb
 	if mailHelperInstalled() {
-		srv.Mail = &web.HelperMail{C: &mailhelper.Client{Socket: mailhelper.Socket}, AdminNotice: srv.AdminNotice}
+		srv.Mail = &web.HelperMail{C: &mailhelper.Client{Socket: mailhelper.Socket}, AdminNotice: srv.AdminNotice, Log: log}
+		// set before anything can apply or notify: the panels, SyncMail and
+		// the background rounds all read it (a notice with nil here finds
+		// no way out)
+		srv.SystemMail = systemMailer(srv)
 	} else {
 		log.Warn("no mail helper on this system: the panels manage only the database (development)")
 	}
@@ -298,11 +302,14 @@ func run() error {
 	log.Info("EmailZit server started", "version", version)
 
 	go srv.RunUpdates(ctx)
-	go srv.SyncMail(ctx)
 	go srv.RunImports(ctx)
 	go srv.RunQuotaWarnings(ctx)
+	// SyncMail applies the configuration, and the answer can carry notices
+	// for the administrators (Valkey leaving its port): SystemMail is set
+	// above, before it starts, or those notices would find no way out
+	go srv.SyncMail(ctx)
+	go srv.RunHelperNotices(ctx)
 	if srv.Mail != nil {
-		srv.SystemMail = systemMailer(srv)
 		go srv.RunProtection(ctx)
 		go srv.RunDNSCheck(ctx)
 		go srv.RunACME(ctx)

@@ -49,6 +49,7 @@ func TestEveryActionGetsThroughTheCheck(t *testing.T) {
 		{ActionBan, Request{Action: ActionBan, IP: "203.0.113.5", Minutes: 60}},
 		{ActionQueue, Request{Action: ActionQueue, Op: "list"}},
 		{ActionStatus, Request{Action: ActionStatus}},
+		{ActionNotices, Request{Action: ActionNotices}},
 		{ActionNotice, Request{Action: ActionNotice, Domain: "example.com", Local: "ana", Subject: "quota", Body: "full"}},
 		{ActionExpunge, Request{Action: ActionExpunge, JunkDays: 30, TrashDays: 14}},
 		{ActionShare, Request{Action: ActionShare, Owner: "info@example.com", With: "ana@example.com", Folder: "INBOX", Rights: "write"}},

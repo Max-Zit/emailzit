@@ -62,11 +62,11 @@ const (
 	// when the sign-in page is shown (in the background).
 	signinStale = time.Hour
 	// signinStateTTL: how long a started sign-in may take; the start time
-	// is inside the signed cookie and the state is kept here as long.
+	// is inside the signed cookie, and a used state is remembered as long.
 	signinStateTTL = 10 * time.Minute
-	// signinStatesMax: started sign-ins kept at once (the starts are
-	// limited per address; this only bounds the memory).
-	signinStatesMax = 50000
+	// signinUsedMax: used states remembered at once (the returns are
+	// limited per address and IPv6 /64; this only bounds the memory).
+	signinUsedMax = 50000
 )
 
 // The notes of a link whose HostZit does not offer the sign-in (Settings →
@@ -80,39 +80,50 @@ var (
 	signinNoteHost     = label("HostZit sends customers back to an address that is not this panel's host name: pair again.")
 )
 
-// signinStates are the started sign-ins: state → when it runs out. A
-// callback takes its state out on first use, so a cookie and its state
-// work once, even within the ten minutes.
-type signinStateStore struct {
-	mu sync.Mutex
-	m  map[string]time.Time
+// signinUsed are the states of sign-ins that came back, each until the
+// cookie it came in runs out anyway (the start time is inside the signed
+// cookie). A start keeps nothing here: the signed cookie is the whole
+// state of a sign-in on its way, so no number of starts, from however
+// many addresses, can fill this server's memory or keep anyone else from
+// signing in (review of 2026-12-24: one IPv6 /64 filled the old store of
+// started sign-ins). Only returns are kept, and those are limited per
+// address and IPv6 /64 before they get here.
+type signinUsedStore struct {
+	mu    sync.Mutex
+	m     map[string]time.Time
+	swept time.Time
 }
 
-var signinStates = &signinStateStore{m: map[string]time.Time{}}
+var signinUsed = &signinUsedStore{m: map[string]time.Time{}}
 
-// put keeps a new state; false when too many sign-ins are open.
-func (st *signinStateStore) put(state string, now time.Time) bool {
+// use marks a state as used until exp; false when it was used already.
+// Past signinUsedMax, after the expired ones are gone, it forgets some at
+// random rather than refuse anyone: a forgotten state could come back only
+// with its own cookie and a code HostZit has not exchanged yet, and
+// HostZit's codes are single-use, short-lived and bound to the PKCE
+// verifier inside that cookie. The memory stays bounded either way.
+func (st *signinUsedStore) use(state string, exp, now time.Time) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	for k, exp := range st.m {
-		if now.After(exp) {
+	if old, ok := st.m[state]; ok && !now.After(old) {
+		return false
+	}
+	if len(st.m) >= signinUsedMax || now.Sub(st.swept) > time.Minute {
+		st.swept = now
+		for k, e := range st.m {
+			if now.After(e) {
+				delete(st.m, k)
+			}
+		}
+		for k := range st.m {
+			if len(st.m) < signinUsedMax*9/10 {
+				break
+			}
 			delete(st.m, k)
 		}
 	}
-	if len(st.m) >= signinStatesMax {
-		return false
-	}
-	st.m[state] = now.Add(signinStateTTL)
+	st.m[state] = exp
 	return true
-}
-
-// take removes a state and reports whether it was there and still good.
-func (st *signinStateStore) take(state string, now time.Time) bool {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	exp, ok := st.m[state]
-	delete(st.m, state)
-	return ok && !now.After(exp)
 }
 
 // signinCertChecked reports whether the link's channel checks HostZit's
@@ -285,9 +296,11 @@ func (s *Server) signinButtons(ctx context.Context) []signinButton {
 }
 
 // signinLimited counts one try of the address (starts and returns apart)
-// and reports whether it is over the limit.
+// and reports whether it is over the limit. An IPv6 address counts per
+// /64, the network one machine usually has (pairingKey): counted per
+// full address, one machine had 2^64 buckets.
 func (s *Server) signinLimited(kind string, r *http.Request) bool {
-	return !s.apiRate.allowN("hzsignin-"+kind+":"+clientIP(r), s.now(), signinTriesPerMinute)
+	return !s.apiRate.allowN("hzsignin-"+kind+":"+pairingKey(clientIP(r)), s.now(), signinTriesPerMinute)
 }
 
 // handleSigninStart is the button: GET /login/hostzit?link=<id>&next=…
@@ -337,11 +350,6 @@ func (s *Server) handleSigninStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state, nonce, verifier := auth.RandomToken(24), auth.RandomToken(24), oauth2.GenerateVerifier()
 	now := s.now()
-	if !signinStates.put(state, now) {
-		s.log.Warn("Sign in with HostZit: too many sign-ins open at once")
-		s.redirectErr(w, r, "/login", "Sign in with HostZit is not available right now.")
-		return
-	}
 	// the start time is inside the signed value: a cookie is good for
 	// signinStateTTL whatever the browser does with MaxAge
 	v := strings.Join([]string{state, nonce, verifier, strconv.FormatInt(l.ID, 10), d.ClientID, strconv.FormatInt(now.Unix(), 10), next}, "|")
@@ -402,10 +410,12 @@ func (s *Server) handleSigninCallback(w http.ResponseWriter, r *http.Request) {
 		refuse("the sign-in took too long", label("Sign in with HostZit failed."))
 		return
 	}
-	// single use: the first return with this state takes it, a replay of
-	// the same cookie and state finds nothing
-	if !signinStates.take(parts[0], s.now()) {
-		refuse("the sign-in was already used, or this server restarted since it began", label("Sign in with HostZit failed."))
+	// single use: the first return with this state marks it used until
+	// its cookie runs out, a replay of the same cookie and state is refused.
+	// A restart forgets the used states, but the cookies of before are
+	// refused then anyway: the key that signs them is new at every start.
+	if !signinUsed.use(parts[0], time.Unix(issued, 0).Add(signinStateTTL), s.now()) {
+		refuse("the sign-in was already used", label("Sign in with HostZit failed."))
 		return
 	}
 	nonce, verifier, clientID, next := parts[1], parts[2], parts[4], safeNext(parts[6])

@@ -512,8 +512,8 @@ func (z *relaySession) rcpt(arg string) error {
 // overLimit checks the package limits for n recipients; code 0 = within
 // the limits. The counts are read afresh each time, and what parallel
 // sessions let through but have not logged yet is added from the holds;
-// the session's hold is then set to n (weight, the recipients with the
-// aliases of this server expanded, for a known customer).
+// the session's hold is then set to weight (the recipients with the
+// aliases of this server expanded).
 func (z *relaySession) overLimit(n, weight int) (int, string) {
 	pend := z.s.Pending
 	if pend == nil {
@@ -537,7 +537,13 @@ func (z *relaySession) overLimit(n, weight int) (int, string) {
 			z.s.Log.Error("relay: count", "err", err)
 			return 451, "4.3.0 Temporary problem, try again later"
 		}
-		if !z.hold.Set(mark, n, func(o map[string]int) bool { return sent+o[sendcount.Domain(domain)]+n <= RelayUnknownPerHour }) {
+		// the hourly limit counts what the message really reaches: an
+		// alias of this server as every address it leads to (weight), as
+		// for a known customer; relay_log keeps that count for the domain
+		if weight > RelayUnknownPerHour {
+			return 550, "5.7.1 " + store.AloneOverText(weight, "per hour", RelayUnknownPerHour)
+		}
+		if !z.hold.Set(mark, weight, func(o map[string]int) bool { return sent+o[sendcount.Domain(domain)]+weight <= RelayUnknownPerHour }) {
 			return 452, fmt.Sprintf("4.7.1 Sending limit of the domain reached (%d recipients per hour); try again later", RelayUnknownPerHour)
 		}
 		return 0, ""
@@ -554,8 +560,10 @@ func (z *relaySession) overLimit(n, weight int) (int, string) {
 		return 452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg)
 	}
 	// the customer's limit counts an alias of this server as every address
-	// it leads to (weight); a domain without a customer keeps its own
-	// envelope count above, which is what relay_log holds
+	// it leads to (weight), the same as for a domain without a customer
+	if l.CustomerPerHour >= 0 && weight > l.CustomerPerHour {
+		return 550, "5.7.1 " + store.AloneOverText(weight, "customer per hour", l.CustomerPerHour)
+	}
 	if !z.hold.Set(mark, weight, func(o map[string]int) bool {
 		return l.CustomerPerHour < 0 || l.CustomerHour+o[sendcount.Customer(z.cust)]+weight <= l.CustomerPerHour
 	}) {
@@ -630,8 +638,14 @@ func (z *relaySession) send(raw []byte) (int, string) {
 	if errCount != nil {
 		z.s.Log.Error("relay: count", "err", errCount)
 	}
+	// for a domain without a customer relay_log is what its hourly limit
+	// counts, so it holds the recipients with the aliases expanded
+	logged := len(p.rcpts)
+	if z.unknown {
+		logged = weight
+	}
 	errLog := z.s.Store.LogRelay(z.ctx, store.RelayMail{CustomerID: z.cust, Sender: z.from,
-		Rcpts: len(p.rcpts), QueueID: id, Status: "sent", ClientIP: z.ip})
+		Rcpts: logged, QueueID: id, Status: "sent", ClientIP: z.ip})
 	if errLog != nil {
 		z.s.Log.Error("relay: log", "err", errLog)
 	}

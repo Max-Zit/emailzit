@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -388,4 +389,31 @@ func (s *Store) aliasDestinations(ctx context.Context, addrs []string) (map[stri
 		out[strings.ToLower(a)] = ds
 	}
 	return out, rows.Err()
+}
+
+// AloneOver tells which limit one message of n recipients (aliases
+// counted as every address they lead to) is above on its own, with
+// nothing sent before it. Such a message can never go out: refusing it
+// for now would only make the sender try again, and every try would
+// count as abuse until the mailbox is blocked. "" = none.
+func (l *SendLimits) AloneOver(n int) (reason string, limit int) {
+	switch {
+	case l.PerHour >= 0 && n > l.PerHour:
+		return "per hour", l.PerHour
+	case l.PerDay >= 0 && n > l.PerDay:
+		return "per day", l.PerDay
+	case l.CustomerPerHour >= 0 && n > l.CustomerPerHour:
+		return "customer per hour", l.CustomerPerHour
+	}
+	return "", 0
+}
+
+// AloneOverText is the refusal for AloneOver, the same for SMTP and for
+// the websites' sendmail.
+func AloneOverText(n int, reason string, limit int) string {
+	what := "recipients " + reason
+	if reason == "customer per hour" {
+		what = "recipients per hour for the whole account"
+	}
+	return fmt.Sprintf("this one message reaches %d recipients (an alias counts as every address it leads to), more than the limit of %d %s; it is refused for good, send it to fewer recipients", n, limit, what)
 }

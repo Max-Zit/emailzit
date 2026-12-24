@@ -478,3 +478,69 @@ func TestRelayLoginOnlyFromTheAddressesOfItsLink(t *testing.T) {
 		t.Fatalf("the login of another link was answered with %v", err)
 	}
 }
+
+// fanoutRelayStore is a fakeRelayStore that knows aliases of this server.
+type fanoutRelayStore struct {
+	*fakeRelayStore
+	aliases map[string]int
+}
+
+func (f fanoutRelayStore) Fanout(_ context.Context, rcpts []string) (int, error) {
+	n := 0
+	for _, r := range rcpts {
+		if w, ok := f.aliases[r]; ok {
+			n += w
+		} else {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// A domain of HostZit without a customer here counts an alias of this
+// server as every address it leads to, like a known customer does; an
+// alias that alone is above the hourly limit is refused for good.
+func TestRelayUnknownDomainCountsAliases(t *testing.T) {
+	f := &fakeRelayStore{pass: "s3cret", hour: RelayUnknownPerHour - 5}
+	st := fanoutRelayStore{f, map[string]int{"team@acme.test": 10, "all@acme.test": RelayUnknownPerHour + 1, "two@acme.test": 2}}
+	got := make(chan string, 4)
+	addr := startRelayWith(t, f, got, 1<<20, func(s *RelayServer) { s.Store = st })
+	c := signedIn(t, addr, "s3cret")
+	if err := c.Mail("web@shop.test"); err != nil {
+		t.Fatal(err)
+	}
+	// one envelope recipient, ten addresses: over the 5 left this hour
+	if err := c.Rcpt("team@acme.test"); err == nil || !strings.Contains(err.Error(), "452") {
+		t.Fatalf("an alias of ten with five left: %v", err)
+	}
+	f.mu.Lock()
+	f.hour = 0
+	f.mu.Unlock()
+	if err := c.Rcpt("all@acme.test"); err == nil || !strings.Contains(err.Error(), "550") || !strings.Contains(err.Error(), "fewer recipients") {
+		t.Fatalf("an alias alone above the hourly limit: %v", err)
+	}
+	if err := c.Rcpt("two@acme.test"); err != nil {
+		t.Fatal(err)
+	}
+	w, err := c.Data()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("From: web@shop.test\r\nSubject: x\r\n\r\nhi\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Quit()
+	<-got
+	var sent []store.RelayMail
+	for _, e := range f.entries() {
+		if e.Status == "sent" {
+			sent = append(sent, e)
+		}
+	}
+	if len(sent) != 1 || sent[0].Rcpts != 2 {
+		t.Fatalf("relay_log for the domain holds %+v, want the two addresses of the alias", sent)
+	}
+}

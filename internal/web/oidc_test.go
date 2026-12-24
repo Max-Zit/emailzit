@@ -108,8 +108,13 @@ func TestCompanySignIn(t *testing.T) {
 		f.mu.Lock()
 		f.nonce, f.email, f.amr = lu.Query().Get("nonce"), email, amr
 		f.mu.Unlock()
-		_, loc, _ = get(c, "/login/oidc/callback?state="+url.QueryEscape(lu.Query().Get("state"))+"&code=abc")
-		return c, loc
+		// The provider's site opens the callback: the answer is the bounce
+		// page (200, no redirect), never a 303 the strict cookie would miss.
+		code, loc, body := get(c, "/login/oidc/callback?state="+url.QueryEscape(lu.Query().Get("state"))+"&code=abc")
+		if code != http.StatusOK || loc != "" {
+			t.Fatalf("callback answered %d to %q, want the bounce page", code, loc)
+		}
+		return c, bounceTarget(body)
 	}
 	// the provider asked a second factor and that is trusted
 	c, loc := signIn("boss@corp.test", []string{"pwd", "mfa"})
@@ -120,18 +125,26 @@ func TestCompanySignIn(t *testing.T) {
 		t.Fatalf("not signed in: %d", code)
 	}
 	// no second factor at the provider: EmailZit asks its own
-	if _, loc = signIn("boss@corp.test", []string{"pwd"}); !strings.HasPrefix(loc, "/login/enroll") {
+	c3, loc := signIn("boss@corp.test", []string{"pwd"})
+	if !strings.HasPrefix(loc, "/login/enroll") {
 		t.Fatalf("without amr went to %q", loc)
+	}
+	if code, loc, _ := get(c3, loc); code != 200 {
+		t.Fatalf("the two-factor step after company sign-in answered %d to %q", code, loc)
 	}
 	// unknown addresses and customers' logins do not get in
 	if _, loc = signIn("stranger@corp.test", []string{"mfa"}); !strings.HasPrefix(loc, "/login") || strings.HasPrefix(loc, "/login/") {
 		t.Fatalf("an unknown address went to %q", loc)
 	}
-	// a forged state is refused
+	// a forged state is refused, and the message reaches the sign-in page
 	c2 := client()
 	_, _, _ = get(c2, "/login/oidc")
-	if _, loc, _ := get(c2, "/login/oidc/callback?state=forged&code=abc"); loc != "/login" {
-		t.Fatalf("forged state went to %q", loc)
+	code, _, body := get(c2, "/login/oidc/callback?state=forged&code=abc")
+	if code != http.StatusOK || bounceTarget(body) != "/login" {
+		t.Fatalf("forged state answered %d to %q", code, bounceTarget(body))
+	}
+	if _, _, body := get(c2, "/login"); !strings.Contains(body, "Company sign-in failed.") {
+		t.Fatal("the refusal was not shown on the sign-in page")
 	}
 }
 

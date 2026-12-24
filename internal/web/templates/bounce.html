@@ -1,0 +1,6 @@
+{{template "guest" .}}
+{{define "content"}}
+<h1>{{.T "One moment"}}</h1>
+<p>{{.T "This panel opens the next page by itself. If it does not, continue here:"}}</p>
+<p class="mt"><a class="btn primary" href="{{.Data.To}}">{{.T "Continue"}}</a></p>
+{{end}}

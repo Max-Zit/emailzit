@@ -113,16 +113,20 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 // mfaAMR are the "amr" values that show a second factor (RFC 8176).
 var mfaAMR = map[string]bool{"mfa": true, "otp": true, "hwk": true, "swk": true, "sms": true, "tel": true, "fido": true, "sc": true}
 
+// handleOIDCCallback is opened by the provider's site, so the strict session
+// cookie is not sent here and would not be sent on a redirect from here
+// either: every answer is the bounce page (bounce.go), which opens the next
+// page of this panel same-site.
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
 	refuse := func(msg string) {
 		s.guard.fail(r.Context(), ip, "", "company sign-in")
 		s.log.Warn("company sign-in failed", "ip", ip, "reason", msg)
 		s.auditAs(r, "-", "login.failed", "oidc", "company sign-in: %s", msg)
-		s.redirectErr(w, r, "/login", "Company sign-in failed.")
+		s.bounceErr(w, r, "/login", "Company sign-in failed.")
 	}
 	if until := s.guard.blocked(r.Context(), ip); !until.IsZero() {
-		s.redirectErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
+		s.bounceErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
 		return
 	}
 	ck, err := r.Cookie(oidcCookie)
@@ -184,7 +188,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	x := &store.Session{UserID: u.ID, IP: ip, UserAgent: r.UserAgent()}
 	if s.DevNo2FA || (providerMFA && s.oidcSettings(r.Context()).TrustMFA) {
 		if s.finishLogin(w, r, x, u, "company sign-in") {
-			http.Redirect(w, r, next, http.StatusSeeOther)
+			s.bounce(w, r, next)
 		}
 		return
 	}
@@ -198,7 +202,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	if !u.TOTPEnabled {
 		step = "/login/enroll"
 	}
-	http.Redirect(w, r, step+"?next="+url.QueryEscape(next), http.StatusSeeOther)
+	s.bounce(w, r, step+"?next="+url.QueryEscape(next))
 }
 
 // oidcClaims are the claims of the identity token the sign-in uses.

@@ -116,7 +116,11 @@ type Page struct {
 	// Update is the notice that a newer version is available (only for
 	// administrators; see updatenotice.go).
 	Update *updateNotice
-	Data   any
+	// Refresh is a local path the page opens by itself (the bounce page,
+	// bounce.go). A page with it does not take the flash message: that is
+	// for the page it opens.
+	Refresh string
+	Data    any
 }
 
 // T translates a text for the page language.
@@ -300,9 +304,12 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 			p.Customer = c
 		}
 	}
-	if f := s.takeFlash(w, r); f != "" && p.Flash == "" {
-		// An error message (redirectErr) starts with "!".
-		p.Flash, p.FlashErr = strings.TrimPrefix(f, "!"), strings.HasPrefix(f, "!")
+	// The bounce page (Refresh) leaves the message to the page it opens.
+	if p.Refresh == "" {
+		if f := s.takeFlash(w, r); f != "" && p.Flash == "" {
+			// An error message (redirectErr) starts with "!".
+			p.Flash, p.FlashErr = strings.TrimPrefix(f, "!"), strings.HasPrefix(f, "!")
+		}
 	}
 	var b strings.Builder
 	if err := t.ExecuteTemplate(&b, name+".html", p); err != nil {

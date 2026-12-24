@@ -290,7 +290,11 @@ func TestACMERefusedNameIsNotOrderedEveryHour(t *testing.T) {
 	}
 }
 
-// E-R4: hosting user IDs only from a HostZit on this server.
+// E-R4: hosting user IDs only from a HostZit on this server. Its address
+// proves it (loopback, an address of this machine); the public address
+// the mail host name resolves to does not (a linked HostZit elsewhere may
+// hold that zone, or share the NAT address), so behind 1:1 NAT the call
+// carries the proof of HostZit's local socket.
 func TestWebUIDsOnlyFromThisServer(t *testing.T) {
 	ctx := context.Background()
 	s, st := linkServer(t)
@@ -299,7 +303,7 @@ func TestWebUIDsOnlyFromThisServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// no real DNS in the test: the mail host resolves to the NAT address
+	// the mail host name resolves to the NAT address: no longer a proof
 	s.acme.Mine = func() []netip.Addr { return nil }
 	s.acme.Lookup = func(_ context.Context, n string) ([]netip.Addr, error) {
 		if n == "mail.example.net" {
@@ -307,42 +311,78 @@ func TestWebUIDsOnlyFromThisServer(t *testing.T) {
 		}
 		return nil, errors.New("no such host")
 	}
+	key := []byte("0123456789abcdef0123456789abcdef")
+	var fetched atomic.Int32
+	s.localKey.fetcher = func(context.Context) ([]byte, error) {
+		fetched.Add(1)
+		return key, nil
+	}
 	remote, _, _ := pairWith(t, s, "https://far.example.net:8442", "far", "203.0.113.7")
 	local, _, _ := pairWith(t, s, "https://213.136.66.211:8442", "here", "213.136.66.211")
 	h := s.Handler()
-	put := func(tok, from string) int {
-		r := httptest.NewRequest(http.MethodPut, "/api/v1/customers/"+c.ID+"/web-uids", strings.NewReader(`{"uids":[1000077]}`))
+	path := "/api/v1/customers/" + c.ID + "/web-uids"
+	body := `{"uids":[1000077]}`
+	put := func(tok, from string, hdr map[string]string) int {
+		r := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
 		r.RemoteAddr = from + ":40000"
 		r.Header.Set("Authorization", "Bearer "+tok)
 		r.Header.Set("Content-Type", "application/json")
+		for k, v := range hdr {
+			r.Header.Set(k, v)
+		}
 		la := &net.TCPAddr{IP: net.ParseIP("213.136.66.211"), Port: 8444}
 		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, net.Addr(la)))
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		return w.Code
 	}
-	if code := put(remote, "203.0.113.7"); code != http.StatusForbidden {
+	proof := func(k []byte, at time.Time, b string) map[string]string {
+		ts := strconv.FormatInt(at.Unix(), 10)
+		return map[string]string{localProofTimeHeader: ts, localProofHeader: localProofMAC(k, http.MethodPut, path, ts, []byte(b))}
+	}
+	if code := put(remote, "203.0.113.7", nil); code != http.StatusForbidden {
 		t.Fatalf("a HostZit on another server set web uids: %d", code)
 	}
 	if u, _ := st.WebUIDs(ctx, c.ID); len(u) != 0 {
 		t.Fatalf("the uids of another server were kept: %v", u)
 	}
-	if code := put(local, "213.136.66.211"); code != http.StatusOK {
+	if code := put(local, "213.136.66.211", nil); code != http.StatusOK {
 		t.Fatalf("the HostZit on this server was refused: %d", code)
 	}
 	if u, _ := st.WebUIDs(ctx, c.ID); len(u) != 1 || u[0] != 1000077 {
 		t.Fatalf("uids %v", u)
 	}
 	// behind 1:1 NAT a HostZit on this server calls the public name and
-	// comes back through the router with the public address (on no
-	// interface, but the address of the mail host name)
+	// comes back through the router with the public address: the address
+	// of the mail host name alone is refused now ...
 	nat, _, _ := pairWith(t, s, "https://198.51.100.20:8442", "nat", "198.51.100.20")
-	if code := put(nat, "198.51.100.20"); code != http.StatusOK {
-		t.Fatalf("the HostZit behind 1:1 NAT was refused: %d", code)
+	if code := put(nat, "198.51.100.20", nil); code != http.StatusForbidden {
+		t.Fatalf("the mail host name's address passed without a proof: %d", code)
 	}
-	// the remote one stays refused
-	if code := put(remote, "203.0.113.7"); code != http.StatusForbidden {
-		t.Fatalf("a remote HostZit passed: %d", code)
+	// ... and the proof of the local socket lets it through
+	if code := put(nat, "198.51.100.20", proof(key, time.Now(), body)); code != http.StatusOK {
+		t.Fatalf("the HostZit behind 1:1 NAT with its proof was refused: %d", code)
+	}
+	// a wrong key, another body, an old proof: refused
+	for name, hdr := range map[string]map[string]string{
+		"wrong key":    proof([]byte("another key of thirty-two bytes!"), time.Now(), body),
+		"another body": proof(key, time.Now(), `{"uids":[1000099]}`),
+		"old":          proof(key, time.Now().Add(-10*time.Minute), body),
+	} {
+		if code := put(remote, "203.0.113.7", hdr); code != http.StatusForbidden {
+			t.Fatalf("%s: a remote HostZit passed: %d", name, code)
+		}
+	}
+	if fetched.Load() > 2 {
+		t.Fatalf("the local socket was asked %d times; at most once more for a new key", fetched.Load())
+	}
+	// HostZit started again with a new key: the proof is checked against it
+	key = []byte("a brand new key of 32 bytes, ok!")
+	s.localKey.mu.Lock()
+	s.localKey.tried = time.Time{}
+	s.localKey.mu.Unlock()
+	if code := put(nat, "198.51.100.20", proof(key, time.Now(), body)); code != http.StatusOK {
+		t.Fatalf("the proof under HostZit's new key was refused: %d", code)
 	}
 }
 

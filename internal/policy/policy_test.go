@@ -63,7 +63,7 @@ func TestLimits(t *testing.T) {
 			t.Fatalf("rcpt %d: %s", i, a)
 		}
 	}
-	if a := s.Decide(ctx, req("RCPT", "i1", 0)); !strings.HasPrefix(a, "REJECT 5.5.3") {
+	if a := s.Decide(ctx, req("RCPT", "i1", 0)); !strings.HasPrefix(a, "452 4.5.3") {
 		t.Fatalf("4th recipient: %s", a)
 	}
 	s.Decide(ctx, req("DATA", "i1", 3))
@@ -169,23 +169,41 @@ func TestBlockAboveThreshold(t *testing.T) {
 	}
 }
 
-// TestOneRefusalPerMessage: a message to far more recipients than the package
-// allows is refused for every recipient, but counts as ONE refused attempt —
-// otherwise a single honest mistake blocks the mailbox for abuse.
+// TestOneRefusalPerMessage: a message whose recipients run past the hourly
+// limit is deferred for every recipient past it, but counts as ONE refused
+// attempt — otherwise a single honest mistake blocks the mailbox for abuse.
+// Recipients past the per-message count are answered for now (452 4.5.3)
+// and never count: the sending server delivers them in another message.
 func TestOneRefusalPerMessage(t *testing.T) {
 	f := &fakeStore{l: store.SendLimits{MailboxID: "m", PerHour: 1000, PerDay: 1000, CustomerPerHour: 1000, RcptPerMsg: 3}}
 	var blocked string
-	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Blocked: func(a, r string) { blocked = a }}
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{}, Blocked: func(a, r string) { blocked = a }}
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		if a := s.Decide(ctx, req("RCPT", "one", 0)); a != "DUNNO" {
 			t.Fatalf("recipient %d: %s", i+1, a)
 		}
 	}
-	// 200 recipients over the limit, all in the same transaction
+	// 200 recipients over the count per message, all in the same transaction
 	for i := 0; i < 200; i++ {
-		if a := s.Decide(ctx, req("RCPT", "one", 0)); !strings.HasPrefix(a, "REJECT 5.5.3") {
-			t.Fatalf("recipient over the limit %d: %s", i, a)
+		if a := s.Decide(ctx, req("RCPT", "one", 0)); !strings.HasPrefix(a, "452 4.5.3 ") {
+			t.Fatalf("recipient over the count %d: %s", i, a)
+		}
+	}
+	if f.refused != 0 {
+		t.Fatalf("refused attempts logged for recipients past the count: %d, want 0", f.refused)
+	}
+	s.Decide(ctx, req("DATA", "one", 3))
+	// 3 sent, 5 per hour: two more fit, the rest of this message is deferred
+	f.l.PerHour, f.l.RcptPerMsg = 5, 100
+	for i := 0; i < 2; i++ {
+		if a := s.Decide(ctx, req("RCPT", "two", 0)); a != "DUNNO" {
+			t.Fatalf("recipient %d within the hour: %s", i+1, a)
+		}
+	}
+	for i := 0; i < 50; i++ {
+		if a := s.Decide(ctx, req("RCPT", "two", 0)); !strings.HasPrefix(a, "DEFER_IF_PERMIT 4.7.1") {
+			t.Fatalf("recipient over the hour %d: %s", i, a)
 		}
 	}
 	if f.refused != 1 {
@@ -195,9 +213,7 @@ func TestOneRefusalPerMessage(t *testing.T) {
 		t.Fatal("the mailbox was blocked by one message over the limit")
 	}
 	// the next transaction counts again
-	for i := 0; i < 4; i++ {
-		s.Decide(ctx, req("RCPT", "two", 0))
-	}
+	s.Decide(ctx, req("RCPT", "three", 0))
 	if f.refused != 2 {
 		t.Fatalf("refused attempts after a second message: %d, want 2", f.refused)
 	}
@@ -268,7 +284,7 @@ func TestAliasAloneOverALimit(t *testing.T) {
 		r := req("RCPT", fmt.Sprintf("t%d", i), 0)
 		r["recipient"] = "all@a.test"
 		a := s.Decide(ctx, r)
-		if !strings.HasPrefix(a, "REJECT 5.7.1 ") || !strings.Contains(a, "60 recipients") || !strings.Contains(a, "limit of 50 recipients per hour") {
+		if !strings.HasPrefix(a, "REJECT 5.7.1 ") || !strings.Contains(a, "address all@a.test alone leads to 60 addresses") || !strings.Contains(a, "limit of 50 recipients per hour") || strings.Contains(a, "fewer") {
 			t.Fatalf("try %d: %s", i, a)
 		}
 	}
@@ -281,5 +297,63 @@ func TestAliasAloneOverALimit(t *testing.T) {
 	r["recipient"] = "all@a.test"
 	if a := s.Decide(ctx, r); !strings.Contains(a, "per hour for the whole account") {
 		t.Fatalf("customer limit: %s", a)
+	}
+}
+
+// TestRunningTotalIsTemporary: a recipient that fits alone but takes the
+// message as a whole above a limit is answered for now (452 4.5.3): in a
+// message of its own it may go out, so a permanent answer would bounce it
+// for nothing. It does not count as abuse. A recipient above the limit on
+// its own is refused for good wherever it stands in the message, and a
+// limit of 0 says that the mailbox may not send at all.
+func TestRunningTotalIsTemporary(t *testing.T) {
+	f := &fanoutStore{fakeStore: fakeStore{l: store.SendLimits{MailboxID: "m", CustomerID: "c", PerHour: 50, PerDay: 1000, CustomerPerHour: 1000, RcptPerMsg: 100}},
+		aliases: map[string]int{"team@a.test": 40, "all@a.test": 60}}
+	s := &Service{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AllowUID: -1, Pending: &sendcount.Pending{}}
+	ctx := context.Background()
+	rcpt := func(inst, to string) string {
+		r := req("RCPT", inst, 0)
+		r["recipient"] = to
+		return s.Decide(ctx, r)
+	}
+	if a := rcpt("m1", "team@a.test"); a != "DUNNO" {
+		t.Fatalf("the alias: %s", a)
+	}
+	// 40 + 40 = 80 > 50, but 40 alone fits: for now, not for good
+	for i := 0; i < AbuseThreshold+5; i++ {
+		a := rcpt("m1", "team@a.test")
+		if !strings.HasPrefix(a, "452 4.5.3 ") || !strings.Contains(a, "already reaches 40 recipients") || !strings.Contains(a, "another message") {
+			t.Fatalf("the alias again (%d): %s", i, a)
+		}
+	}
+	// ten plain addresses still fit next to the 40
+	for i := 0; i < 10; i++ {
+		if a := rcpt("m1", fmt.Sprintf("p%d@else.example", i)); a != "DUNNO" {
+			t.Fatalf("plain recipient %d: %s", i, a)
+		}
+	}
+	if a := rcpt("m1", "one-more@else.example"); !strings.HasPrefix(a, "452 4.5.3 ") {
+		t.Fatalf("the 51st address: %s", a)
+	}
+	s.Decide(ctx, req("END-OF-MESSAGE", "m1", 0))
+	f.sent = 0
+	// an alias above the limit on its own, as the second recipient: for good
+	if a := rcpt("m2", "bob@else.example"); a != "DUNNO" {
+		t.Fatalf("first recipient: %s", a)
+	}
+	if a := rcpt("m2", "all@a.test"); !strings.HasPrefix(a, "REJECT 5.7.1 ") || !strings.Contains(a, "alone leads to 60 addresses") {
+		t.Fatalf("the big alias second: %s", a)
+	}
+	if f.refused != 0 || f.blocked {
+		t.Fatalf("counted as abuse: %d refusals, blocked %v", f.refused, f.blocked)
+	}
+	// a limit of 0: the mailbox may not send, whatever the recipients
+	f.l.PerHour = 0
+	if a := rcpt("m3", "bob@else.example"); !strings.HasPrefix(a, "REJECT 5.7.1 ") || !strings.Contains(a, "may not send") || strings.Contains(a, "fewer") {
+		t.Fatalf("limit 0: %s", a)
+	}
+	f.l.PerHour, f.l.CustomerPerHour = 50, 0
+	if a := rcpt("m4", "bob@else.example"); !strings.Contains(a, "This account may not send") {
+		t.Fatalf("account limit 0: %s", a)
 	}
 }

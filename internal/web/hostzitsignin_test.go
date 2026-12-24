@@ -639,7 +639,6 @@ func TestSignInWithHostZit(t *testing.T) {
 	// the start time is inside the signed value: an old cookie is refused
 	// even when the browser still sends it and its state is known
 	old := strings.Join([]string{"old-state-0123456789abcdef", "n", "v", strconv.FormatInt(l.ID, 10), hz.clientID, strconv.FormatInt(time.Now().Add(-11*time.Minute).Unix(), 10), "/"}, "|")
-	signinStates.put("old-state-0123456789abcdef", time.Now())
 	oldCk := &http.Cookie{Name: "__Host-" + signinCookie, Value: url.QueryEscape(old + "|" + stateMAC("hostzit|"+old))}
 	if ok, _ := finish(oldCk, mustParse(t, ezURL+signinCallback+"?code=x&state=old-state-0123456789abcdef")); ok {
 		t.Fatal("a cookie of 11 minutes ago signed in")
@@ -655,8 +654,8 @@ func TestSignInWithHostZit(t *testing.T) {
 		_, _ = get(ezURL + signinCallback + "?code=x&state=y")
 	}
 	n = exchanges(hz)
-	if ok, _ := finish(ck, back); ok || exchanges(hz) != n || !signinStates.take(back.Query().Get("state"), time.Now()) {
-		// the state is still there: nothing was looked at
+	if ok, _ := finish(ck, back); ok || exchanges(hz) != n || !signinUsed.use(back.Query().Get("state"), time.Now().Add(time.Minute), time.Now()) {
+		// the state was never marked used: nothing was looked at
 		t.Fatalf("over the limit: signed in %v, exchanges %d→%d (or the state was used)", ok, n, exchanges(hz))
 	}
 
@@ -802,23 +801,9 @@ func panelAs(t *testing.T, s *Server, tok, method, path string, form url.Values)
 	return w.Code, w.Body.String()
 }
 
-// The pieces of the review fixes on their own: single-use states, the
-// panel's own host and the certificate check of a link.
+// The pieces of the review fixes on their own (single-use states:
+// TestSigninUsedStates): the panel's own host and the certificate check of a link.
 func TestSigninPieces(t *testing.T) {
-	st := &signinStateStore{m: map[string]time.Time{}}
-	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
-	if !st.put("a", now) || !st.take("a", now.Add(time.Minute)) || st.take("a", now.Add(time.Minute)) {
-		t.Fatal("a state works once")
-	}
-	if !st.put("b", now) || st.take("b", now.Add(signinStateTTL+time.Second)) {
-		t.Fatal("a state runs out")
-	}
-	st.put("c", now)
-	st.put("d", now.Add(signinStateTTL+time.Minute)) // sweeps c
-	if _, ok := st.m["c"]; ok {
-		t.Fatal("old states are not swept")
-	}
-
 	pin := base64.StdEncoding.EncodeToString(make([]byte, sha256.Size))
 	for _, c := range []struct {
 		insecure bool

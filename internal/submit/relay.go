@@ -501,7 +501,7 @@ func (z *relaySession) rcpt(arg string) error {
 		return z.say(452, fmt.Sprintf("4.5.3 Too many recipients (at most %d per message)", relayMaxRcpts))
 	}
 	w := fanout(z.ctx, z.s.Store, z.s.Log, []string{addr})
-	if code, text := z.overLimit(n, z.weight+w); code != 0 {
+	if code, text := z.overLimit(n, addr, z.weight, w); code != 0 {
 		return z.say(code, text)
 	}
 	z.rcpts = append(z.rcpts, addr)
@@ -512,9 +512,12 @@ func (z *relaySession) rcpt(arg string) error {
 // overLimit checks the package limits for n recipients; code 0 = within
 // the limits. The counts are read afresh each time, and what parallel
 // sessions let through but have not logged yet is added from the holds;
-// the session's hold is then set to weight (the recipients with the
-// aliases of this server expanded).
-func (z *relaySession) overLimit(n, weight int) (int, string) {
+// the session's hold is then set to the weight of the message (the
+// recipients with the aliases of this server expanded): prev for the
+// recipients taken so far plus w for the new one addr ("" at DATA, where
+// w is the whole message).
+func (z *relaySession) overLimit(n int, addr string, prev, w int) (int, string) {
+	weight := prev + w
 	pend := z.s.Pending
 	if pend == nil {
 		pend = sendcount.Shared
@@ -540,8 +543,8 @@ func (z *relaySession) overLimit(n, weight int) (int, string) {
 		// the hourly limit counts what the message really reaches: an
 		// alias of this server as every address it leads to (weight), as
 		// for a known customer; relay_log keeps that count for the domain
-		if weight > RelayUnknownPerHour {
-			return 550, "5.7.1 " + store.AloneOverText(weight, "per hour", RelayUnknownPerHour)
+		if code, text := oneMessageOver(addr, prev, w, RelayUnknownPerHour, "per hour"); code != 0 {
+			return code, text
 		}
 		if !z.hold.Set(mark, weight, func(o map[string]int) bool { return sent+o[sendcount.Domain(domain)]+weight <= RelayUnknownPerHour }) {
 			return 452, fmt.Sprintf("4.7.1 Sending limit of the domain reached (%d recipients per hour); try again later", RelayUnknownPerHour)
@@ -561,8 +564,8 @@ func (z *relaySession) overLimit(n, weight int) (int, string) {
 	}
 	// the customer's limit counts an alias of this server as every address
 	// it leads to (weight), the same as for a domain without a customer
-	if l.CustomerPerHour >= 0 && weight > l.CustomerPerHour {
-		return 550, "5.7.1 " + store.AloneOverText(weight, "customer per hour", l.CustomerPerHour)
+	if code, text := oneMessageOver(addr, prev, w, l.CustomerPerHour, "customer per hour"); code != 0 {
+		return code, text
 	}
 	if !z.hold.Set(mark, weight, func(o map[string]int) bool {
 		return l.CustomerPerHour < 0 || l.CustomerHour+o[sendcount.Customer(z.cust)]+weight <= l.CustomerPerHour
@@ -570,6 +573,27 @@ func (z *relaySession) overLimit(n, weight int) (int, string) {
 		return 452, "4.7.1 Sending limit of the account reached; try again later"
 	}
 	return 0, ""
+}
+
+// oneMessageOver judges one message against an hourly limit (lim < 0 =
+// none) with nothing sent before it. Only a recipient that is above the
+// limit ON ITS OWN (a big alias of this server, or any recipient while the
+// limit is 0) is refused for good: it can never go out. A recipient that
+// fits alone but not next to the ones before it (prev) is answered for
+// now, 452 4.5.3, and the sending server delivers it in another message.
+// At DATA (addr "") the recipients all fitted a moment ago, so the limit
+// changed in between: the message is answered for now and the next try
+// is judged recipient by recipient again.
+func oneMessageOver(addr string, prev, w, lim int, reason string) (int, string) {
+	switch {
+	case lim < 0 || prev+w <= lim:
+		return 0, ""
+	case addr == "":
+		return 451, "4.7.1 The sending limits changed while the message was sent; try again later"
+	case w > lim:
+		return 550, "5.7.1 " + store.RcptAloneOverText(addr, w, reason, lim)
+	}
+	return 452, "4.5.3 " + store.MessageFullText(prev, reason, lim)
 }
 
 // data takes the message, checks it and hands it to Postfix.
@@ -619,7 +643,7 @@ func (z *relaySession) send(raw []byte) (int, string) {
 		return 550, "5.7.1 The From address must use the domain of the sender " + z.from
 	}
 	weight := fanout(z.ctx, z.s.Store, z.s.Log, p.rcpts)
-	if code, text := z.overLimit(len(p.rcpts), weight); code != 0 {
+	if code, text := z.overLimit(len(p.rcpts), "", 0, weight); code != 0 {
 		z.refused(z.from, len(p.rcpts), text)
 		return code, text
 	}

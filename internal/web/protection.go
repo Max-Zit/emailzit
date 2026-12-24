@@ -114,25 +114,42 @@ type SystemMailer func(ctx context.Context, domain string, to []string, subject,
 // notifyAdmins mails the administrators (Settings -> Mail server); without
 // an address the notice is only logged.
 func (s *Server) notifyAdmins(ctx context.Context, key, subject, body string) {
+	s.notifyAdminsSent(ctx, key, subject, body)
+}
+
+// notifyAdminsSent is notifyAdmins and tells whether the notice reached
+// the administrators on at least one way, or there is no way to try at
+// all (false: every way tried failed, worth one more try later).
+func (s *Server) notifyAdminsSent(ctx context.Context, key, subject, body string) bool {
 	m := s.MailConfig(ctx)
 	to, _ := noticeAddresses(m.NoticeTo)
 	host := m.Hostname
 	if host == "" {
 		host = "this server"
 	}
+	tried, sent := false, false
 	switch {
 	case len(to) == 0 || s.SystemMail == nil:
 		s.log.Info("notice for the administrators (no address set)", "subject", subject)
 	default:
+		tried = true
 		if err := s.SystemMail(ctx, "", to, "EmailZit "+host+": "+subject, body); err != nil {
 			s.log.Warn("notice for the administrators", "subject", subject, "err", err)
+		} else {
+			sent = true
 		}
 	}
 	// The other channels are the point of the whole thing: a server whose
 	// mail is refused cannot say by mail that its mail is refused.
-	if err := s.sendChannels(ctx, key, subject, body); err != nil {
-		s.log.Warn("notice over the other channels", "subject", subject, "err", err)
+	if s.channelSettings(ctx).On() {
+		tried = true
+		if err := s.sendChannels(ctx, key, subject, body); err != nil {
+			s.log.Warn("notice over the other channels", "subject", subject, "err", err)
+		} else {
+			sent = true
+		}
 	}
+	return sent || !tried
 }
 
 // RunProtection checks every five minutes for mailboxes sending spam,
@@ -373,7 +390,35 @@ func (s *Server) handleCustomerOutbound(w http.ResponseWriter, r *http.Request) 
 }
 
 // AdminNotice is notifyAdmins for the parts main wires up (the mail
-// helper's notices).
-func (s *Server) AdminNotice(ctx context.Context, key, subject, body string) {
-	s.notifyAdmins(ctx, key, subject, body)
+// helper's notices); false when it reached nobody and may be tried again.
+func (s *Server) AdminNotice(ctx context.Context, key, subject, body string) bool {
+	return s.notifyAdminsSent(ctx, key, subject, body)
+}
+
+// helperNoticeEvery is how often the mail helper is asked for the notices
+// of what it did on its own.
+const helperNoticeEvery = 5 * time.Minute
+
+// RunHelperNotices asks the mail helper every few minutes for the notices
+// of its background applies (the resolver check, ClamAV installed later,
+// the start of the helper), so they go out then and not with the answer
+// to the next apply from the panel, which may be weeks away. main starts
+// it once SystemMail is set.
+func (s *Server) RunHelperNotices(ctx context.Context) {
+	p, ok := s.Mail.(interface{ PollNotices(context.Context) error })
+	if !ok {
+		return
+	}
+	t := time.NewTicker(helperNoticeEvery)
+	defer t.Stop()
+	for {
+		if err := p.PollNotices(ctx); err != nil && ctx.Err() == nil {
+			s.log.Debug("notices of the mail helper", "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }

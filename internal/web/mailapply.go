@@ -2,8 +2,10 @@ package web
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/max-zit/emailzit/internal/mailconf"
@@ -13,11 +15,59 @@ import (
 
 // HelperMail applies mail changes through the root mail helper. AdminNotice
 // (set by main) passes on what the helper did on its own and the
-// administrators have to know (Valkey leaving its port); nil = logged by
-// the helper only.
+// administrators have to know (Valkey leaving its port) and reports
+// whether it reached them; nil = logged by the helper only.
 type HelperMail struct {
 	C           *mailhelper.Client
-	AdminNotice func(ctx context.Context, key, subject, body string)
+	AdminNotice func(ctx context.Context, key, subject, body string) bool
+	// retry are the notices whose first delivery failed: each is tried
+	// once more with the next delivery, then given up (logged).
+	mu    sync.Mutex
+	retry []mailhelper.Notice
+	// Log is where a notice given up is written (nil = nowhere).
+	Log *slog.Logger
+}
+
+// deliver passes the helper's notices on, with the ones that failed once
+// before them.
+func (h *HelperMail) deliver(ctx context.Context, notices []mailhelper.Notice) {
+	if h.AdminNotice == nil {
+		return
+	}
+	h.mu.Lock()
+	again := h.retry
+	h.retry = nil
+	h.mu.Unlock()
+	for _, n := range again {
+		if !h.AdminNotice(ctx, n.Key, n.Subject, n.Body) && h.Log != nil {
+			h.Log.Error("a notice for the administrators could not be delivered, given up", "subject", n.Subject)
+		}
+	}
+	var failed []mailhelper.Notice
+	for _, n := range notices {
+		if !h.AdminNotice(ctx, n.Key, n.Subject, n.Body) {
+			failed = append(failed, n)
+		}
+	}
+	if len(failed) > 0 {
+		h.mu.Lock()
+		h.retry = append(h.retry, failed...)
+		h.mu.Unlock()
+	}
+}
+
+// PollNotices asks the helper for the notices of what it did on its own
+// since (a background apply: the resolver check, ClamAV installed later,
+// the start of the helper) and passes them on; the ones that failed once
+// are tried again here.
+func (h *HelperMail) PollNotices(ctx context.Context) error {
+	var res mailhelper.ApplyResult
+	err := h.C.CallData(ctx, mailhelper.Request{Action: mailhelper.ActionNotices}, &res)
+	if err != nil {
+		res.Notices = nil // the ones waiting for a retry still go
+	}
+	h.deliver(ctx, res.Notices)
+	return err
 }
 
 // Apply writes the server-wide configuration.
@@ -49,11 +99,7 @@ func (h *HelperMail) Apply(ctx context.Context, m MailSettings) error {
 	if err := h.C.CallData(ctx, req, &res); err != nil {
 		return err
 	}
-	if h.AdminNotice != nil {
-		for _, n := range res.Notices {
-			h.AdminNotice(ctx, n.Key, n.Subject, n.Body)
-		}
-	}
+	h.deliver(ctx, res.Notices)
 	return nil
 }
 

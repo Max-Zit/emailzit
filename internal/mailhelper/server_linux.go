@@ -169,12 +169,17 @@ func (s *Server) handle(ctx context.Context, c *net.UnixConn) {
 		if err = s.do(ctx, req); err == nil && len(s.notices) > 0 {
 			data, s.notices = ApplyResult{Notices: s.notices}, nil
 		}
+	case req.Action == ActionNotices:
+		// what background applies kept (the panel asks every few minutes)
+		if len(s.notices) > 0 {
+			data, s.notices = ApplyResult{Notices: s.notices}, nil
+		}
 	default:
 		err = s.do(ctx, req)
 	}
 	if err != nil {
 		s.Log.Error("mail helper: request failed", "action", req.Action, "by", req.By, "err", err)
-	} else if req.Action != ActionPing && !(req.Action == ActionQueue && req.Op == "list") {
+	} else if req.Action != ActionPing && req.Action != ActionNotices && !(req.Action == ActionQueue && req.Op == "list") {
 		s.Log.Info("mail helper: done", "action", req.Action, "by", req.By, "customer", req.Customer, "domain", req.Domain, "local", req.Local)
 	}
 	reply(err, data)

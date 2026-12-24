@@ -62,10 +62,14 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = enc.Encode(v)
 }
 
-// apiRate limits each token to 600 calls a minute.
+// apiRate limits each token to 600 calls a minute (and the address
+// buckets of the sign-in pages to their own numbers). Keys nothing was
+// counted for in the last minute are forgotten once a minute, so a flood
+// from many addresses cannot grow the map without end.
 type apiRate struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
+	mu    sync.Mutex
+	hits  map[string][]time.Time
+	swept time.Time
 }
 
 // trustedFailsPerMinute is what a trusted API client may get wrong per
@@ -83,6 +87,14 @@ func (a *apiRate) allowN(id string, now time.Time, max int) bool {
 	defer a.mu.Unlock()
 	if a.hits == nil {
 		a.hits = map[string][]time.Time{}
+	}
+	if len(a.hits) > 256 && now.Sub(a.swept) > time.Minute {
+		a.swept = now
+		for k, v := range a.hits {
+			if len(v) == 0 || now.Sub(v[len(v)-1]) > time.Minute {
+				delete(a.hits, k)
+			}
+		}
 	}
 	l := prune(a.hits[id], now.Add(-time.Minute))
 	if len(l) >= max {

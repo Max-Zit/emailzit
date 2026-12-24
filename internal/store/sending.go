@@ -408,12 +408,48 @@ func (l *SendLimits) AloneOver(n int) (reason string, limit int) {
 	return "", 0
 }
 
-// AloneOverText is the refusal for AloneOver, the same for SMTP and for
-// the websites' sendmail.
+// AloneOverText is the refusal for AloneOver of a whole message (the
+// websites' sendmail, which hands over all recipients at once).
 func AloneOverText(n int, reason string, limit int) string {
-	what := "recipients " + reason
-	if reason == "customer per hour" {
-		what = "recipients per hour for the whole account"
+	if limit == 0 {
+		return switchedOffText(reason)
 	}
-	return fmt.Sprintf("this one message reaches %d recipients (an alias counts as every address it leads to), more than the limit of %d %s; it is refused for good, send it to fewer recipients", n, limit, what)
+	return fmt.Sprintf("this one message reaches %d recipients (an alias counts as every address it leads to), more than the limit of %d %s; it is refused for good, send it to fewer recipients", n, limit, limitWhat(reason))
+}
+
+// RcptAloneOverText is the refusal of ONE recipient (SMTP, at RCPT TO)
+// that is above a limit on its own: an alias of this server that leads to
+// more addresses than the limit allows, or any recipient while the limit
+// is 0. Fewer OTHER recipients would not help, so the text does not say so.
+func RcptAloneOverText(addr string, n int, reason string, limit int) string {
+	if limit == 0 {
+		return switchedOffText(reason)
+	}
+	return fmt.Sprintf("the address %s alone leads to %d addresses, more than the limit of %d %s; it is refused for good", addr, n, limit, limitWhat(reason))
+}
+
+// MessageFullText is the temporary answer (452 4.5.3) for a recipient
+// that would take the message as a whole above a limit while it is not
+// above it alone. The sending server sends that recipient in another
+// message (RFC 5321 4.5.3.1.10), which the limits then judge on its own;
+// nothing about it counts as abuse.
+func MessageFullText(n int, reason string, limit int) string {
+	return fmt.Sprintf("this message already reaches %d recipients and the limit is %d %s; send the other recipients in another message", n, limit, limitWhat(reason))
+}
+
+// limitWhat names a limit of AloneOver in a sentence.
+func limitWhat(reason string) string {
+	if reason == "customer per hour" {
+		return "recipients per hour for the whole account"
+	}
+	return "recipients " + reason
+}
+
+// switchedOffText is the refusal while a limit is 0: nothing may be sent,
+// however few the recipients, so "fewer recipients" would mislead.
+func switchedOffText(reason string) string {
+	if reason == "customer per hour" {
+		return "this account may not send mail (its limit is 0 recipients per hour); contact your provider"
+	}
+	return fmt.Sprintf("this sender may not send mail (its limit is 0 recipients %s); contact your provider", reason)
 }

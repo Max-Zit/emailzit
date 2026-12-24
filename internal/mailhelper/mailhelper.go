@@ -46,6 +46,7 @@ const (
 	ActionExpunge  = "expunge"  // delete old mail out of Junk and Trash
 	ActionKick     = "kick"     // cut the open IMAP/POP3 connections of a mailbox
 	ActionShare    = "share"    // rights of a folder for another mailbox of the customer
+	ActionNotices  = "notices"  // hand over (and forget) the notices of what the helper did on its own
 	ActionPing     = "ping"
 )
 
@@ -200,7 +201,7 @@ func (r *Request) Validate() error {
 			return errors.New("unknown queue operation")
 		}
 		return nil
-	case ActionStatus:
+	case ActionStatus, ActionNotices:
 		return nil
 	case ActionExpunge:
 		// 0 leaves a folder alone; ten years is the end of any span that
@@ -415,7 +416,10 @@ const PublicCertDir = "/var/lib/emailzit/tls"
 
 // Notice is something the administrators have to be told about that the
 // helper did on its own (the panel mails it and sends it over the other
-// channels). It comes with the answer to the next apply.
+// channels). It comes with the answer to the next apply, or to the
+// panel's next ActionNotices (every few minutes): a background apply (the
+// resolver check, ClamAV installed later, the start of the helper) has no
+// panel waiting for its answer.
 type Notice struct {
 	Key     string `json:"key"`
 	Subject string `json:"subject"`

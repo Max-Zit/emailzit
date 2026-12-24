@@ -65,12 +65,22 @@ func TestCleanupOfOldMail(t *testing.T) {
 	})
 
 	t.Run("it runs once a day", func(t *testing.T) {
-		now = now.Add(3 * time.Hour)
+		// the store stamps the last run with the database's (real) time,
+		// which can be up to a day before the test's clock: count from it
+		at, _, err := st.AdminNotice(ctx, noticeCleanup)
+		if err != nil || at.IsZero() {
+			t.Fatalf("no time of the last clean-up: %v", err)
+		}
+		now = at.Add(3 * time.Hour)
 		s.cleanupOldMail(ctx)
 		if mail.calls != 1 {
 			t.Fatalf("it ran again after three hours: %+v", mail)
 		}
-		now = now.Add(22 * time.Hour)
+		next := time.Date(at.Year(), at.Month(), at.Day(), cleanupHour+1, 0, 0, 0, at.Location())
+		for next.Sub(at) < 21*time.Hour {
+			next = next.Add(24 * time.Hour)
+		}
+		now = next
 		s.cleanupOldMail(ctx)
 		if mail.calls != 2 {
 			t.Fatalf("it did not run the next day: %+v", mail)

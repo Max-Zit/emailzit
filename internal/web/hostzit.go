@@ -484,6 +484,11 @@ func (s *Server) hostzitPage(ctx context.Context) *hostzitData {
 	for _, l := range s.links(ctx) {
 		v := linkView{L: l, Assigned: map[string]bool{}, Proofs: s.relayProofs(ctx, l.ID)}
 		v.Signin = signins[l.ID]
+		if v.Signin != nil && v.Signin.OK && !signinCertChecked(l) {
+			// the stored answer is older than the switch to an unchecked
+			// certificate: the button is gone already, the page says why
+			v.Signin = &store.HostZitSignin{LinkID: l.ID, Note: signinNoteInsecure, CheckedAt: v.Signin.CheckedAt}
+		}
 		s.refreshSigninSoon(ctx, l, v.Signin)
 		if ids, err := s.store.LinkCustomerIDs(ctx, l.ID); err == nil {
 			for _, id := range ids {

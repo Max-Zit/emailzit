@@ -640,8 +640,18 @@ func (s *Server) customerActive(ctx context.Context, u *store.User) bool {
 }
 
 // oneClick reports a session opened by a one-time link from a linked
-// HostZit or the billing system.
+// HostZit or the billing system, or by Sign in with HostZit (also for a
+// HostZit administrator working in the panel, ViaActing: such a session is
+// not stopped by a first password either, but users.go keeps the password
+// and the second factor out of its reach, see acting).
 func oneClick(r *http.Request) bool {
 	x := sessionFrom(r)
-	return x != nil && x.Via == store.ViaSSO
+	return x != nil && (x.Via == store.ViaSSO || x.Via == store.ViaActing)
+}
+
+// acting reports a session of a HostZit administrator working in the
+// customer's panel (Sign in with HostZit with acting_admin).
+func acting(r *http.Request) bool {
+	x := sessionFrom(r)
+	return x != nil && x.Via == store.ViaActing
 }

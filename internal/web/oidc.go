@@ -94,7 +94,21 @@ func stateMAC(v string) string {
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
+// oidcCookie is the name of the company sign-in's state cookie (__Host-
+// on TLS, see flowCookieName).
 const oidcCookie = "ezoidc"
+
+// flowCookieName is the name of a sign-in's state cookie. On TLS it has the
+// __Host- prefix, so the browser keeps it only Secure, host-only and for
+// path /: a neighbouring host of the same domain cannot plant or replace
+// it (cookie tossing). The plain-HTTP dev listener cannot use the prefix,
+// like the session cookie (cookieName).
+func flowCookieName(r *http.Request, base string) string {
+	if r.TLS != nil {
+		return "__Host-" + base
+	}
+	return base
+}
 
 func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	conf, _, err := s.oidcConfig(r.Context(), r)
@@ -105,8 +119,8 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state, nonce, verifier := auth.RandomToken(24), auth.RandomToken(24), oauth2.GenerateVerifier()
 	v := state + "|" + nonce + "|" + verifier + "|" + safeNext(r.FormValue("next"))
-	// #nosec G124 -- Secure whenever the request came over TLS
-	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Value: url.QueryEscape(v + "|" + stateMAC(v)), Path: "/login/oidc", MaxAge: 600, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
+	// #nosec G124 -- Secure whenever the request came over TLS (then __Host-)
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName(r, oidcCookie), Value: url.QueryEscape(v + "|" + stateMAC(v)), Path: "/", MaxAge: 600, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, conf.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier)), http.StatusSeeOther)
 }
 
@@ -129,8 +143,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		s.bounceErr(w, r, "/login", "Too many failed attempts from your address. Try again later.")
 		return
 	}
-	ck, err := r.Cookie(oidcCookie)
-	http.SetCookie(w, &http.Cookie{Name: oidcCookie, Path: "/login/oidc", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}) // #nosec G124
+	ck, err := r.Cookie(flowCookieName(r, oidcCookie))
+	http.SetCookie(w, &http.Cookie{Name: flowCookieName(r, oidcCookie), Path: "/", MaxAge: -1, HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteLaxMode}) // #nosec G124
 	if err != nil {
 		refuse("the sign-in took too long")
 		return

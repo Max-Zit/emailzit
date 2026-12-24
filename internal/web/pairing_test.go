@@ -90,22 +90,23 @@ func TestPairingCodeIsOneUseAndExpires(t *testing.T) {
 	}
 }
 
-// At most five attempts a minute, per address and for the open code.
+// At most five attempts a minute per address (the code itself has no
+// bucket: one stranger must not keep HostZit from pairing, E-R11).
 func TestPairingLimiter(t *testing.T) {
 	var l pairingLimiter
 	now := time.Now()
 	for i := 0; i < 5; i++ {
-		if !l.allow(now, "ip:203.0.113.5", "code") {
+		if !l.allow(now, pairingKey("203.0.113.5")) {
 			t.Fatalf("attempt %d was already refused", i+1)
 		}
 	}
-	if l.allow(now, "ip:203.0.113.5", "code") {
+	if l.allow(now, pairingKey("203.0.113.5")) {
 		t.Error("the sixth attempt within a minute was allowed")
 	}
-	if l.allow(now, "ip:198.51.100.7", "code") {
-		t.Error("another address got through although the code is at its limit")
+	if !l.allow(now, pairingKey("198.51.100.7")) {
+		t.Error("another address was refused because of the first one")
 	}
-	if !l.allow(now.Add(61*time.Second), "ip:203.0.113.5", "code") {
+	if !l.allow(now.Add(61*time.Second), pairingKey("203.0.113.5")) {
 		t.Error("after a minute the attempts are not forgotten")
 	}
 }
@@ -115,7 +116,7 @@ func TestValidAddresses(t *testing.T) {
 	if _, err := validAddresses(nil); err == nil {
 		t.Error("an empty list was accepted")
 	}
-	got, err := validAddresses([]string{" 144.91.79.144 ", "2a02:c207:2374:9029::1", "", "10.0.0.0/8"})
+	got, err := validAddresses([]string{" 144.91.79.144 ", "2a02:c207:2374:9029::1", "", "10.0.0.0/24"})
 	if err != nil {
 		t.Fatal(err)
 	}

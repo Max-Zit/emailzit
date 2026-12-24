@@ -203,14 +203,29 @@ func (s *Store) LinkCustomerIDs(ctx context.Context, id int64) ([]string, error)
 	return out, rows.Err()
 }
 
-// LinkServes reports whether the link may see a customer: every customer
-// for a link that serves all, only the assigned ones otherwise.
+// LinkServes reports whether the link may see a customer: only the
+// assigned ones for a link that serves only its own customers, and for a
+// link that serves all, every customer EXCEPT those assigned to such a
+// link. A customer lives on one HostZit (INTEGRATION.md, M × N), and
+// HostZit draws the same line on its side (H13). Without it a HostZit of
+// one client could create a customer under the UUID of a customer of the
+// HostZit that serves everybody, and that HostZit would then open,
+// count and write the DNS of the wrong customer (review of 2026-12-24,
+// E-R9).
 func (s *Store) LinkServes(ctx context.Context, l *HostZitLink, customerID string) bool {
 	if l == nil {
 		return true // not a HostZit token (the billing system)
 	}
 	if l.ScopeAll {
-		return true
+		if !ValidID(customerID) {
+			return true // no such customer can be assigned anywhere
+		}
+		var taken bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hostzit_link_customers lc JOIN hostzit_links o ON o.id = lc.link_id
+			WHERE lc.customer_id=$2 AND o.id <> $1 AND NOT o.scope_all)`, l.ID, customerID).Scan(&taken); err != nil {
+			return false
+		}
+		return !taken
 	}
 	if !ValidID(customerID) {
 		return false

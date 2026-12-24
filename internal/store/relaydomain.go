@@ -94,3 +94,25 @@ func (s *Store) PruneRelayDomainProofs(ctx context.Context, before time.Time) er
 	_, err := s.db.Exec(ctx, `DELETE FROM relay_domains WHERE checked_at < $1`, before)
 	return err
 }
+
+// DeleteRelayDomainProofsOfLink forgets every proof of one link: the link
+// now points at another server, which has shown nothing yet.
+func (s *Store) DeleteRelayDomainProofsOfLink(ctx context.Context, linkID int64) error {
+	_, err := s.db.Exec(ctx, `DELETE FROM relay_domains WHERE link_id=$1`, linkID)
+	return err
+}
+
+// CustomerNamedByOtherLink reports whether a HostZit other than the one of
+// linkID has named this UUID as the customer of one of its websites: the
+// UUID then belongs to a customer of that HostZit.
+func (s *Store) CustomerNamedByOtherLink(ctx context.Context, customerID string, linkID int64) bool {
+	if customerID == "" {
+		return false
+	}
+	var named bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM relay_domains WHERE hz_customer=$1 AND link_id <> $2)`,
+		strings.ToLower(strings.TrimSpace(customerID)), linkID).Scan(&named); err != nil {
+		return true // cannot tell: the UUID is not taken on trust
+	}
+	return named
+}

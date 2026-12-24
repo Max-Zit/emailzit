@@ -137,7 +137,8 @@ type LookupFunc func(ctx context.Context, name string) ([]netip.Addr, error)
 // Check keeps the names that point at this server. The mail host has to
 // resolve to one of mine (when mine is known: behind NAT the server does
 // not see its public address, then any answer counts); every other name has
-// to share an address with mine or, without mine, with the mail host. A
+// to point only at this server: each of its addresses one of mine or, for a
+// family the server knows none of, one of the mail host's. A
 // name that does not would only fail at the certificate authority and take
 // the whole order with it, so it is left out with the reason.
 func Check(ctx context.Context, lookup LookupFunc, mine []netip.Addr, names []string) (in []string, skipped []Skipped) {
@@ -178,16 +179,36 @@ func Check(ctx context.Context, lookup LookupFunc, mine []netip.Addr, names []st
 		return nil, skipped
 	}
 	in = append(in, names[0])
-	ref := known
-	if len(ref) == 0 {
-		ref = map[netip.Addr]bool{}
-		for _, ip := range hostIPs {
-			ref[ip.Unmap()] = true
+	// Every address of every other name has to be ours: one of mine for a
+	// family whose addresses the server knows, else one of the mail host's
+	// (behind NAT the server sees no public IPv4 of its own). A name with
+	// one address here and one elsewhere fails at the authority whenever
+	// it asks the other one, and every such failure counts against the
+	// account (review of 2026-12-24, E-R3).
+	hostSet := map[netip.Addr]bool{}
+	for _, ip := range hostIPs {
+		hostSet[ip.Unmap()] = true
+	}
+	knownFamily := map[bool]bool{} // Is4 → known
+	for a := range known {
+		knownFamily[a.Is4()] = true
+	}
+	ours := func(ips []netip.Addr) bool {
+		for _, ip := range ips {
+			ip = ip.Unmap()
+			if knownFamily[ip.Is4()] {
+				if !known[ip] {
+					return false
+				}
+			} else if !hostSet[ip] {
+				return false
+			}
 		}
+		return true
 	}
 	for _, n := range names[1:] {
 		ips, why := resolve(n)
-		if why == "" && !match(ips, ref) {
+		if why == "" && !ours(ips) {
 			why = "the name points at another server"
 		}
 		if why != "" {

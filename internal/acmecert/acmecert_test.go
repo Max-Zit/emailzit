@@ -192,3 +192,36 @@ func TestSafeHTTPClient(t *testing.T) {
 		t.Error("public address refused")
 	}
 }
+
+// Every address of a name has to be ours: a name with one address here and
+// one elsewhere fails at the authority whenever it asks the other one
+// (review of 2026-12-24, E-R3). Behind NAT, where the server knows no
+// public IPv4 of its own, an IPv4 address counts when the mail host has it.
+func TestCheckWantsEveryAddressOurs(t *testing.T) {
+	me4 := netip.MustParseAddr("203.0.113.5")
+	me6 := netip.MustParseAddr("2001:db8::5")
+	other := netip.MustParseAddr("198.51.100.9")
+	dns := map[string][]netip.Addr{
+		"mail.x.test":         {me4, me6},
+		"autoconfig.x.test":   {me4, other},                               // half elsewhere
+		"autodiscover.x.test": {me4, me6},                                 // all ours
+		"mta-sts.x.test":      {me6, netip.MustParseAddr("2001:db8::99")}, // a second IPv6 elsewhere
+	}
+	lookup := func(_ context.Context, n string) ([]netip.Addr, error) {
+		if a, ok := dns[n]; ok {
+			return a, nil
+		}
+		return nil, errors.New("no such host")
+	}
+	names := []string{"mail.x.test", "autoconfig.x.test", "autodiscover.x.test", "mta-sts.x.test"}
+	in, _ := Check(context.Background(), lookup, []netip.Addr{me4, me6}, names)
+	if strings.Join(in, " ") != "mail.x.test autodiscover.x.test" {
+		t.Fatalf("both families known: %v", in)
+	}
+	// behind NAT the server knows only its IPv6: the IPv4 of the names is
+	// compared with the mail host's
+	in, _ = Check(context.Background(), lookup, []netip.Addr{me6}, names)
+	if strings.Join(in, " ") != "mail.x.test autodiscover.x.test" {
+		t.Fatalf("only IPv6 known: %v", in)
+	}
+}

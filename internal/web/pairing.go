@@ -138,17 +138,54 @@ func (s *Server) usePairingCode(ctx context.Context, secret string) (*pairing, e
 	return &p, nil
 }
 
-// pairingLimiter counts the attempts of an address and of the open code,
-// at most five a minute each (the protocol asks for it).
+// pairingLimiter counts the attempts of an address, at most five a minute
+// (the protocol asks for it).
+//
+// There is no bucket for the code as a whole any more: one stranger with
+// five requests a minute kept every HostZit from pairing (review of
+// 2026-12-24, E-R11), and the secret of a code is 256 random bits, which
+// no number of attempts can guess. An IPv6 sender counts per /64, the
+// network one machine usually has. Addresses nothing was heard from for a
+// minute are forgotten, so a flood from many addresses cannot fill memory.
 type pairingLimiter struct {
-	mu   sync.Mutex
-	hits map[string][]time.Time
+	mu    sync.Mutex
+	hits  map[string][]time.Time
+	swept time.Time
+}
+
+// pairingLimiterMax is the most addresses the limiter keeps; past it, after
+// the stale ones are gone, it starts afresh (the limit is a courtesy to
+// the endpoint, not what keeps the code safe).
+const pairingLimiterMax = 10000
+
+// pairingKey is the bucket of an address: the address, or its /64.
+func pairingKey(ip string) string {
+	a, ok := netacl.AddrOf(ip)
+	if !ok {
+		return "ip:" + ip
+	}
+	if a.Is6() {
+		p, _ := a.Prefix(64)
+		return "net:" + p.String()
+	}
+	return "ip:" + a.String()
 }
 
 func (l *pairingLimiter) allow(now time.Time, keys ...string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.hits == nil {
+		l.hits = map[string][]time.Time{}
+	}
+	if len(l.hits) > 256 && now.Sub(l.swept) > time.Minute {
+		l.swept = now
+		for k, ts := range l.hits {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= time.Minute {
+				delete(l.hits, k)
+			}
+		}
+	}
+	if len(l.hits) >= pairingLimiterMax {
 		l.hits = map[string][]time.Time{}
 	}
 	ok := true
@@ -171,7 +208,7 @@ func (l *pairingLimiter) allow(now time.Time, keys ...string) bool {
 // its own data and gets an API token for EmailZit.
 func (s *Server) handleLinkHostZit(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
-	if !s.pairLimit.allow(s.now(), "ip:"+ip, "code") {
+	if !s.pairLimit.allow(s.now(), pairingKey(ip)) {
 		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many attempts; try again in a minute", "")
 		return
 	}
@@ -290,15 +327,17 @@ func (s *Server) handleLinkDNSToken(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "not_paired", "pair the servers first", "")
 		return
 	}
-	l.Token = s.store.SealSecret("hostzit.token", t)
-	if err := s.store.SaveHostZitLink(r.Context(), l); err != nil {
-		s.apiInternal(w, r, err)
+	// The new token is tried before it is kept: a token HostZit refuses
+	// leaves the one that works in place (review of 2026-12-24, E-R8).
+	try := *l
+	try.Token = s.store.SealSecret("hostzit.token", t)
+	if st, _, err := s.hostzitCall(r.Context(), &try, http.MethodGet, "/api/v1/zit/info", nil); err != nil || st >= 300 {
+		apiError(w, http.StatusBadGateway, "token_refused", "HostZit did not accept the token", "token")
 		return
 	}
-	if st, _, err := s.hostzitCall(r.Context(), l, http.MethodGet, "/api/v1/zit/info", nil); err != nil || st >= 300 {
-		l.Token = ""
-		_ = s.store.SaveHostZitLink(r.Context(), l)
-		apiError(w, http.StatusBadGateway, "token_refused", "HostZit did not accept the token", "token")
+	l.Token = try.Token
+	if err := s.store.SaveHostZitLink(r.Context(), l); err != nil {
+		s.apiInternal(w, r, err)
 		return
 	}
 	_ = s.store.Audit(r.Context(), "-", clientIP(r), "hostzit.dns_token", "settings", "DNS token of "+l.URL+" stored")
@@ -314,6 +353,7 @@ func (s *Server) handleLinkDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
+	s.linkTransports.drop(l.ID)
 	if err := s.store.DeleteHostZitLink(r.Context(), l.ID); err != nil {
 		s.apiInternal(w, r, err)
 		return
@@ -373,7 +413,11 @@ func (s *Server) ownAddresses(ctx context.Context, r *http.Request) []string {
 	return out
 }
 
-// validAddresses keeps the addresses and networks of the other server.
+// validAddresses keeps the addresses and networks of the other server. A
+// network is at most a /24 (IPv4) or a /48 (IPv6): these addresses become
+// the only places the link's token and relay login work from, and a
+// HostZit that sent 0.0.0.0/0 would make both work from anywhere (review
+// of 2026-12-24, E-R6).
 func validAddresses(list []string) ([]string, error) {
 	var out []string
 	for _, a := range list {
@@ -381,8 +425,12 @@ func validAddresses(list []string) ([]string, error) {
 		if a == "" {
 			continue
 		}
-		if _, err := netacl.Parse([]string{a}); err != nil {
+		p, err := netacl.ParsePrefix(a)
+		if err != nil {
 			return nil, errors.New("one of the addresses is not an address or network")
+		}
+		if (p.Addr().Is4() && p.Bits() < 24) || (p.Addr().Is6() && p.Bits() < 48) {
+			return nil, errors.New("a network of the other server may be at most a /24 (IPv4) or a /48 (IPv6)")
 		}
 		out = append(out, a)
 	}
@@ -503,6 +551,7 @@ func (s *Server) handleHostZitUnlink(w http.ResponseWriter, r *http.Request) {
 			msg = "The link is ended here; HostZit could not be reached, so remove the link there as well."
 		}
 	}
+	s.linkTransports.drop(l.ID)
 	if err := s.store.DeleteHostZitLink(r.Context(), l.ID); err != nil {
 		s.serverError(w, r, err)
 		return

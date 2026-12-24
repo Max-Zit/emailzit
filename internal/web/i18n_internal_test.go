@@ -55,6 +55,7 @@ func uiTexts(t *testing.T) map[string]bool {
 	out[unreachableNote] = true
 	out[conflictNote] = true
 	out[refusedNote] = true
+	out[acmeRefusedText] = true
 	// notes of the DNS records
 	for _, r := range mailRecords(&store.Domain{Name: "example.com"}, MailSettings{Hostname: "mail.example.com"}, &store.DKIMKey{Domain: "example.com", Selector: "s"}) {
 		out[r.Note] = true

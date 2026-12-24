@@ -281,3 +281,111 @@ func (s *Store) SetDKIMPublished(ctx context.Context, domainID string, v bool) e
 	_, err := s.db.Exec(ctx, `UPDATE domains SET dkim_published=$2 WHERE id=$1`, domainID, v)
 	return err
 }
+
+// FanoutLimit caps what one recipient may count for: Postfix itself stops
+// expanding an alias at 1000 addresses (virtual_alias_expansion_limit).
+const FanoutLimit = 1000
+
+// fanoutDepth is how deep aliases of aliases are followed (Postfix's
+// virtual_alias_recursion_limit is 1000, but a chain this long is already
+// nothing a person set up).
+const fanoutDepth = 10
+
+// Fanout counts how many addresses the recipients really reach. The
+// sending limits are checked at RCPT and in the submit service, BEFORE
+// Postfix expands the aliases and forwarders of this server, so an alias
+// with fifty destinations - or aliases of aliases - would count as one
+// recipient and walk around the limit. Here every recipient counts as the
+// distinct addresses it ends up at (at least one, at most FanoutLimit).
+// Only what Postfix itself expands counts: aliases of verified, enabled
+// domains of customers that are not terminated (the mta_aliases view).
+// The address extension (user+tag@) is tried the way Postfix does.
+func (s *Store) Fanout(ctx context.Context, rcpts []string) (int, error) {
+	total := 0
+	for _, r := range rcpts {
+		n, err := s.fanoutOne(ctx, strings.ToLower(strings.TrimSpace(r)))
+		if err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
+}
+
+func (s *Store) fanoutOne(ctx context.Context, addr string) (int, error) {
+	dest, err := s.aliasDestinations(ctx, []string{addr})
+	if err != nil {
+		return 0, err
+	}
+	if _, ok := dest[addr]; !ok {
+		if local, domain, found := strings.Cut(addr, "@"); found {
+			if base, _, ext := strings.Cut(local, "+"); ext && base != "" {
+				addr = base + "@" + domain
+				if dest, err = s.aliasDestinations(ctx, []string{addr}); err != nil {
+					return 0, err
+				}
+			}
+		}
+	}
+	if _, ok := dest[addr]; !ok {
+		return 1, nil // a mailbox or an address elsewhere: one recipient
+	}
+	seen := map[string]bool{addr: true}
+	finals := map[string]bool{}
+	frontier := []string{addr}
+	for depth := 0; len(frontier) > 0; depth++ {
+		if depth > 0 {
+			if dest, err = s.aliasDestinations(ctx, frontier); err != nil {
+				return 0, err
+			}
+		}
+		var next []string
+		for _, a := range frontier {
+			ds, isAlias := dest[a]
+			if !isAlias || depth >= fanoutDepth {
+				finals[a] = true
+				continue
+			}
+			for _, d := range ds {
+				d = strings.ToLower(strings.TrimSpace(d))
+				if d == a {
+					finals[a] = true // the mailbox keeps a copy of its own
+					continue
+				}
+				if d == "" || seen[d] {
+					continue
+				}
+				seen[d] = true
+				next = append(next, d)
+			}
+		}
+		if len(finals)+len(next) >= FanoutLimit {
+			return FanoutLimit, nil
+		}
+		frontier = next
+	}
+	return max(len(finals), 1), nil
+}
+
+// aliasDestinations reads the destinations of those addresses that are
+// aliases Postfix expands. A mailbox maps to itself in mta_aliases and is
+// left out, so it counts as one final address.
+func (s *Store) aliasDestinations(ctx context.Context, addrs []string) (map[string][]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT a.address, a.destinations
+		FROM aliases a JOIN domains d ON d.id = a.domain_id JOIN customers c ON c.id = a.customer_id
+		WHERE a.address = ANY($1) AND d.verified AND NOT d.disabled AND c.status <> 'terminated'`, addrs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var a string
+		var ds []string
+		if err := rows.Scan(&a, &ds); err != nil {
+			return nil, err
+		}
+		out[strings.ToLower(a)] = ds
+	}
+	return out, rows.Err()
+}

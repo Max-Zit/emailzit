@@ -785,6 +785,11 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/domains/"+dom.ID, "Type the domain name to confirm.")
 		return
 	}
+	if err := s.closeSharesGoingAway(r.Context(), scopeOf(r), "", dom.ID); err != nil {
+		s.log.Error("closing the shared folders of a domain", "domain", dom.Name, "err", err)
+		s.redirectErr(w, r, "/domains/"+dom.ID, "The mail server did not close the shared folders of this domain; nothing was deleted. Try again.")
+		return
+	}
 	if err := s.store.DeleteDomain(r.Context(), scopeOf(r), dom.ID); err != nil {
 		s.redirectErr(w, r, "/domains/"+dom.ID, mailErr(err))
 		return
@@ -1031,6 +1036,11 @@ func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(strings.ToLower(r.FormValue("confirm"))) != m.Address {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, "Type the address to confirm.")
+		return
+	}
+	if err := s.closeSharesGoingAway(r.Context(), scopeOf(r), m.ID, ""); err != nil {
+		s.log.Error("closing the shared folders of a mailbox", "mailbox", m.Address, "err", err)
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "The mail server did not close the shared folders of this mailbox; nothing was deleted. Try again.")
 		return
 	}
 	if err := s.store.DeleteMailbox(r.Context(), scopeOf(r), m.ID); err != nil {

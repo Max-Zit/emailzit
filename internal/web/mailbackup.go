@@ -40,11 +40,51 @@ import (
 type MailBackup struct {
 	Enabled bool `json:"enabled,omitempty"`
 	Keep    int  `json:"keep,omitempty"`
+	// Hours is how long the whole nightly run may take (0 = the default,
+	// six). A server with more mail than fits is told so every morning
+	// instead of quietly backing up the first customers by alphabet.
+	Hours int `json:"hours,omitempty"`
+	// ResumeAt is the customer the last run did not reach first: the next
+	// run starts there, so a run that is cut every night still gets round
+	// to everybody instead of always the same first customers.
+	ResumeAt string `json:"resume_at,omitempty"`
 	// Last* describe the last run.
-	LastRun       time.Time `json:"last_run,omitempty"`
-	LastCustomers int       `json:"last_customers,omitempty"`
-	LastBytes     int64     `json:"last_bytes,omitempty"`
-	LastError     string    `json:"last_error,omitempty"`
+	LastRun        time.Time `json:"last_run,omitempty"`
+	LastCustomers  int       `json:"last_customers,omitempty"`
+	LastBytes      int64     `json:"last_bytes,omitempty"`
+	LastError      string    `json:"last_error,omitempty"`
+	LastFailed     int       `json:"last_failed,omitempty"`      // customers whose backup failed
+	LastNotReached int       `json:"last_not_reached,omitempty"` // customers the time limit cut off
+}
+
+// Limits of the time the nightly run may take.
+const (
+	backupHoursDefault = 6
+	backupHoursMax     = 20
+)
+
+// RunHours is the time limit of the nightly run in hours.
+func (m MailBackup) RunHours() int {
+	if m.Hours < 1 || m.Hours > backupHoursMax {
+		return backupHoursDefault
+	}
+	return m.Hours
+}
+
+// backupOneCustomer backs up the mail of one customer (tests replace it:
+// the real one needs the root helper).
+var backupOneCustomer = (*Server).backupCustomerMail
+
+// resumeOrder puts the customer the last run did not reach first and the
+// ones before it at the end, keeping the order otherwise.
+func resumeOrder(cs []*store.Customer, at string) []*store.Customer {
+	for i, c := range cs {
+		if c.ID == at && i > 0 {
+			out := make([]*store.Customer, 0, len(cs))
+			return append(append(out, cs[i:]...), cs[:i]...)
+		}
+	}
+	return cs
 }
 
 // mailBackupPrefix starts the name of a mail backup on the target:
@@ -59,34 +99,47 @@ func mailBackupName(customerID string, at time.Time) string {
 
 // runMailBackup exports every active customer and copies the export to
 // the SFTP target, sealed with the backup passphrase. It returns what to
-// write into the settings.
-func (s *Server) runMailBackup(ctx context.Context, b BackupSettings, by string) MailBackup {
-	out := MailBackup{Enabled: true, Keep: b.Mail.Keep, LastRun: s.now()}
+// write into the settings, and false when not every customer was backed
+// up: one failed, the time limit cut the run, or nothing could start.
+func (s *Server) runMailBackup(ctx context.Context, b BackupSettings, by string) (MailBackup, bool) {
+	out := MailBackup{Enabled: true, Keep: b.Mail.Keep, Hours: b.Mail.Hours, LastRun: s.now()}
 	pass, err := s.backupPassphrase(b)
 	if err != nil {
 		out.LastError = clip(err.Error(), 300)
-		return out
+		out.ResumeAt = b.Mail.ResumeAt
+		return out, false
 	}
+	var notes []string
 	if !b.SFTP.Enabled {
-		out.LastError = "no SFTP target: the exports stay on this server"
+		notes = append(notes, "no SFTP target: the exports stay on this server")
 	}
 	// every customer: a page of 500 left the ones after it without a
 	// backup, and nobody noticed
 	cs, err := s.store.Customers(ctx, store.CustomerFilter{Limit: store.All})
 	if err != nil {
 		out.LastError = clip(err.Error(), 300)
-		return out
+		out.ResumeAt = b.Mail.ResumeAt
+		return out, false
 	}
-	var failed []string
-	for _, c := range cs {
+	cs = resumeOrder(cs, b.Mail.ResumeAt)
+	var failed, notReached []string
+	cut := -1
+	for i, c := range cs {
 		if ctx.Err() != nil {
+			cut = i
 			break
 		}
 		if c.Status == store.CustomerTerminated {
 			continue
 		}
-		size, err := s.backupCustomerMail(ctx, b, pass, c, by)
+		size, err := backupOneCustomer(s, ctx, b, pass, c, by)
 		if err != nil {
+			if ctx.Err() != nil {
+				// the time limit, not this customer: it was not backed up
+				// and goes first the next night
+				cut = i
+				break
+			}
 			s.log.Error("mail backup of a customer", "customer", c.ID, "err", err)
 			failed = append(failed, c.Name)
 			continue
@@ -94,10 +147,33 @@ func (s *Server) runMailBackup(ctx context.Context, b BackupSettings, by string)
 		out.LastCustomers++
 		out.LastBytes += size
 	}
-	if len(failed) > 0 {
-		out.LastError = clip(fmt.Sprintf("%d of %d customers failed: %s", len(failed), len(cs), strings.Join(failed, ", ")), 300)
+	if cut >= 0 {
+		// The run did not get round to these. Leaving them out of the
+		// count made a cut run look like a good one with fewer customers.
+		for _, c := range cs[cut:] {
+			if c.Status == store.CustomerTerminated {
+				continue
+			}
+			if out.ResumeAt == "" {
+				out.ResumeAt = c.ID
+			}
+			notReached = append(notReached, c.Name)
+		}
+		s.log.Error("the nightly mail backup ran out of time", "hours", b.Mail.RunHours(), "not_backed_up", len(notReached))
 	}
-	return out
+	out.LastFailed, out.LastNotReached = len(failed), len(notReached)
+	var msgs []string
+	if len(notReached) > 0 {
+		msgs = append(msgs, fmt.Sprintf("stopped after %d h, %d customers not backed up (they go first next time): %s",
+			b.Mail.RunHours(), len(notReached), strings.Join(notReached, ", ")))
+	}
+	if len(failed) > 0 {
+		msgs = append(msgs, fmt.Sprintf("%d of %d customers failed: %s", len(failed), len(cs), strings.Join(failed, ", ")))
+	}
+	if msgs = append(msgs, notes...); len(msgs) > 0 {
+		out.LastError = clip(strings.Join(msgs, "; "), 300)
+	}
+	return out, len(failed) == 0 && len(notReached) == 0
 }
 
 // backupCustomerMail exports one customer and copies the export sealed.

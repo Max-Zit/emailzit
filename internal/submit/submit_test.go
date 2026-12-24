@@ -338,3 +338,32 @@ func TestMailboxSendsItsAutoReply(t *testing.T) {
 		t.Error("an unknown user ID was allowed to send")
 	}
 }
+
+type fanoutFake struct {
+	n   int
+	err error
+}
+
+func (f fanoutFake) Fanout(context.Context, []string) (int, error) { return f.n, f.err }
+
+// An alias of this server counts as the addresses it leads to; a store
+// without the count, or one that fails, counts each recipient once, and
+// nothing ever counts for less than the envelope.
+func TestFanoutWeight(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	two := []string{"team@acme.test", "bo@else.test"}
+	for name, c := range map[string]struct {
+		st   any
+		want int
+	}{
+		"an alias of forty and one address": {fanoutFake{n: 41}, 41},
+		"no count in the store":             {&fakeStore{}, 2},
+		"the count fails":                   {fanoutFake{err: io.ErrUnexpectedEOF}, 2},
+		"never less than the envelope":      {fanoutFake{n: 1}, 2},
+	} {
+		if got := fanout(ctx, c.st, log, two); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
+	}
+}

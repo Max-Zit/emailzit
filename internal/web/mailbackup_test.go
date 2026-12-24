@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/max-zit/emailzit/internal/backup"
+	"github.com/max-zit/emailzit/internal/store"
 )
 
 // A backup nobody can read back is not a backup. The nightly copy of the
@@ -103,4 +106,104 @@ func TestSealedMailBackupIsImportedLikeAnExport(t *testing.T) {
 			t.Fatalf("names %q and %q", a, b)
 		}
 	})
+}
+
+// TestMailBackupCutByTheTimeLimit: when the time limit ends the nightly
+// run, the customers it did not reach are named as not backed up, the
+// run counts as failed, the administrators are told, and the next run
+// starts with them instead of at the top of the alphabet again.
+func TestMailBackupCutByTheTimeLimit(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	s.DataDir = t.TempDir()
+	if err := os.WriteFile(filepath.Join(s.DataDir, "secret.key"), make([]byte, 32), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Package{Slug: "mb", Name: "MB", MaxDomains: 1, MaxMailboxes: 1, MaxAliases: 1, StorageMB: 100, MailboxMB: 50, MaxMailboxMB: 50, SendPerHour: 1, SendPerDay: 1, CustomerPerHour: 1, RcptPerMsg: 1}
+	if err := st.SavePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	for _, n := range []string{"Alpha", "Bravo", "Charlie", "Delta"} {
+		c, err := st.CreateCustomer(ctx, store.NewCustomer{Name: n, PackageID: p.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[n] = c.ID
+	}
+	b := s.backupSettings(ctx)
+	b.Passphrase = st.SealSecret(sealBackupKey, "the passphrase of the backups")
+	b.Mail.Enabled, b.Mail.Keep, b.Mail.Hours = true, 3, 2
+	if err := st.SetSetting(ctx, settingBackup, b); err != nil {
+		t.Fatal(err)
+	}
+	m := s.MailConfig(ctx)
+	m.NoticeTo = "admin@ours.test"
+	if err := st.SetSetting(ctx, settingMail, m); err != nil {
+		t.Fatal(err)
+	}
+	var notices []string
+	s.SystemMail = func(_ context.Context, _ string, _ []string, subject, body string) error {
+		notices = append(notices, subject+"\n"+body)
+		return nil
+	}
+
+	// The fake export takes "time": after two customers the limit is over.
+	var order []string
+	keep := backupOneCustomer
+	defer func() { backupOneCustomer = keep }()
+	run := func(budget int) {
+		t.Helper()
+		order = nil
+		rctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		backupOneCustomer = func(_ *Server, ctx context.Context, _ BackupSettings, _ string, c *store.Customer, _ string) (int64, error) {
+			if len(order) == budget {
+				cancel() // the deadline strikes in the middle of this one
+				return 0, ctx.Err()
+			}
+			order = append(order, c.Name)
+			return 10, nil
+		}
+		s.runBackup(rctx, "test")
+	}
+
+	run(2)
+	got := s.backupSettings(ctx)
+	if strings.Join(order, ",") != "Alpha,Bravo" {
+		t.Fatalf("backed up %q", order)
+	}
+	if got.LastOK || got.Mail.LastNotReached != 2 || got.Mail.LastCustomers != 2 || got.Mail.ResumeAt != ids["Charlie"] {
+		t.Fatalf("a cut run was recorded as %+v / %+v", got.LastOK, got.Mail)
+	}
+	for _, want := range []string{"Charlie", "Delta", "not backed up", "2 h"} {
+		if !strings.Contains(got.Mail.LastError, want) {
+			t.Errorf("the error %q does not say %q", got.Mail.LastError, want)
+		}
+	}
+	if len(notices) != 1 || !strings.Contains(notices[0], "Charlie") {
+		t.Fatalf("notices %q", notices)
+	}
+	if got.Mail.Hours != 2 || !got.Mail.Enabled || got.Mail.Keep != 3 {
+		t.Fatalf("the settings were changed by the run: %+v", got.Mail)
+	}
+
+	// the next run starts where the last one stopped and goes round
+	notices = nil
+	run(10)
+	got = s.backupSettings(ctx)
+	if strings.Join(order, ",") != "Charlie,Delta,Alpha,Bravo" {
+		t.Fatalf("the next run went %q", order)
+	}
+	if !got.LastOK || strings.Contains(got.Mail.LastError, "not backed up") || got.Mail.ResumeAt != "" || got.Mail.LastNotReached != 0 || len(notices) != 0 {
+		t.Fatalf("a full run was recorded as %v / %+v, notices %q", got.LastOK, got.Mail, notices)
+	}
+}
+
+func TestMailBackupRunHours(t *testing.T) {
+	for in, want := range map[int]int{0: 6, -1: 6, 1: 1, 12: 12, 20: 20, 21: 6} {
+		if got := (MailBackup{Hours: in}).RunHours(); got != want {
+			t.Errorf("%d hours: %d", in, got)
+		}
+	}
 }

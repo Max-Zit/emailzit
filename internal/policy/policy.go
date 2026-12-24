@@ -3,7 +3,9 @@
 // and day for the mailbox, per hour for the whole customer) and blocks a
 // mailbox that keeps trying far beyond its limit — the usual sign of a
 // stolen password used for spam. Postfix asks it on the submission ports
-// at RCPT (each recipient) and at DATA (the message is counted).
+// at RCPT (each recipient) and at DATA (the message is counted). A
+// recipient that is an alias of this server counts as every address it
+// leads to (Fanouter).
 package policy
 
 import (
@@ -31,6 +33,29 @@ type Store interface {
 	BlockSending(ctx context.Context, mailboxID string) (bool, error)
 }
 
+// Fanouter counts how many addresses recipients reach once Postfix has
+// expanded this server's aliases (store.Store does). A Store without it
+// counts every envelope recipient once.
+type Fanouter interface {
+	Fanout(ctx context.Context, rcpts []string) (int, error)
+}
+
+// weight is what one recipient counts for against the per-hour and
+// per-day limits: the addresses it reaches, at least one. A database
+// error counts it once rather than refusing honest mail.
+func weight(ctx context.Context, st any, log *slog.Logger, rcpts []string) int {
+	f, ok := st.(Fanouter)
+	if !ok || len(rcpts) == 0 {
+		return len(rcpts)
+	}
+	n, err := f.Fanout(ctx, rcpts)
+	if err != nil {
+		log.Error("policy: alias expansion", "err", err)
+		return len(rcpts)
+	}
+	return max(n, len(rcpts))
+}
+
 // AbuseThreshold is how many refused attempts within an hour block a
 // mailbox's sending.
 const AbuseThreshold = 30
@@ -54,9 +79,10 @@ type Service struct {
 }
 
 type instance struct {
-	n    int
-	seen time.Time
-	hold *sendcount.Hold
+	n     int // what the recipients so far count for (aliases expanded)
+	rcpts int // the envelope recipients so far
+	seen  time.Time
+	hold  *sendcount.Hold
 	// refused is set once a recipient of this transaction was refused, so
 	// one message to many recipients counts as one refused attempt and not
 	// as one per recipient (an honest mistake must not block the mailbox).
@@ -174,10 +200,13 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		s.mu.Lock()
 		in := s.count[key]
 		s.mu.Unlock()
-		n := in.n + 1
-		if n > l.RcptPerMsg {
+		rc := in.rcpts + 1
+		if rc > l.RcptPerMsg {
 			return s.refuseOnce(ctx, key, in, user, l, "recipients per message", fmt.Sprintf("REJECT 5.5.3 Too many recipients (at most %d per message)", l.RcptPerMsg))
 		}
+		// An alias of this server counts as every address it leads to:
+		// Postfix expands it only after this check (store.Fanout).
+		n := in.n + weight(ctx, s.Store, s.Log, []string{req["recipient"]})
 		// The counts of send_log miss the messages other sessions have let
 		// through but not logged yet: those are added from the holds.
 		h := in.hold
@@ -208,7 +237,7 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		if s.count == nil {
 			s.count = map[string]instance{}
 		}
-		s.count[key] = instance{n: n, seen: time.Now(), hold: h}
+		s.count[key] = instance{n: n, rcpts: rc, seen: time.Now(), hold: h}
 		s.mu.Unlock()
 		return "DUNNO"
 	case "DATA", "END-OF-MESSAGE":
@@ -218,7 +247,9 @@ func (s *Service) Decide(ctx context.Context, req map[string]string) string {
 		s.mu.Unlock()
 		n := in.n
 		if rc, err := strconv.Atoi(req["recipient_count"]); err == nil && rc > 0 {
-			n = rc
+			// what this service saw counts with its aliases expanded; recipients
+			// it did not see (a restart in between) count once each
+			n = in.n + max(rc-in.rcpts, 0)
 		}
 		if n > 0 {
 			if err := s.Store.LogSent(ctx, l, n, req["client_address"]); err != nil {
@@ -277,7 +308,7 @@ func (s *Service) refuseOnce(ctx context.Context, key string, in instance, user 
 	}
 	// The hold of this transaction is kept as it is: it is released when the
 	// transaction ends or the janitor forgets it.
-	s.count[key] = instance{n: in.n, seen: time.Now(), hold: in.hold, refused: true}
+	s.count[key] = instance{n: in.n, rcpts: in.rcpts, seen: time.Now(), hold: in.hold, refused: true}
 	s.mu.Unlock()
 	return s.refuse(ctx, user, l, reason, action)
 }

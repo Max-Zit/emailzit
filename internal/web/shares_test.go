@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,11 +18,12 @@ import (
 type shareMail struct {
 	stubMail
 	calls []string
+	fail  error // the helper refuses every call while set
 }
 
 func (m *shareMail) Share(_ context.Context, owner, with, folder, rights string) error {
 	m.calls = append(m.calls, fmt.Sprintf("%s|%s|%s|%s", owner, with, folder, rights))
-	return nil
+	return m.fail
 }
 
 // The panel is only half of a shared folder: the rights live in the mail
@@ -116,6 +118,27 @@ func TestSharedFolders(t *testing.T) {
 		}
 	})
 
+	t.Run("a close the mail server refuses keeps the share listed", func(t *testing.T) {
+		mail.calls, mail.fail = nil, errors.New("doveadm is down")
+		defer func() { mail.fail = nil }()
+		post(t, cl, srv.URL, "/mailboxes/"+info.ID+"/share/delete", url.Values{"with": {ana.ID}, "folder": {"INBOX"}})
+		if len(mail.calls) != 1 {
+			t.Fatalf("the helper got %q", mail.calls)
+		}
+		if all, _ := st.AllShares(ctx); len(all) != 1 {
+			t.Fatalf("the share is gone from the panel while it is still open in Dovecot: %+v", all)
+		}
+		resp, err := cl.Get(srv.URL + "/mailboxes/" + info.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if !strings.Contains(string(b), "it is still open") {
+			t.Error("the page does not say the folder is still open")
+		}
+	})
+
 	t.Run("closing it reaches the mail server too", func(t *testing.T) {
 		mail.calls = nil
 		loc := post(t, cl, srv.URL, "/mailboxes/"+info.ID+"/share/delete",
@@ -129,6 +152,35 @@ func TestSharedFolders(t *testing.T) {
 		}
 		if all, _ := st.AllShares(ctx); len(all) != 0 {
 			t.Fatalf("the share is still saved: %+v", all)
+		}
+	})
+
+	t.Run("deleting a mailbox closes its shares first, or deletes nothing", func(t *testing.T) {
+		bo, err := st.CreateMailbox(ctx, store.Staff, store.NewMailbox{DomainID: d.ID, LocalPart: "bo", Password: "a-long-password-3"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.AddShare(ctx, store.Staff, info.ID, bo.ID, "INBOX", "read"); err != nil {
+			t.Fatal(err)
+		}
+		del := func() {
+			t.Helper()
+			post(t, cl, srv.URL, "/mailboxes/"+bo.ID+"/delete", url.Values{"confirm": {bo.Address}})
+		}
+		mail.calls, mail.fail = nil, errors.New("doveadm is down")
+		del()
+		mail.fail = nil
+		if _, err := st.MailboxByID(ctx, store.Staff, bo.ID); err != nil {
+			t.Fatalf("the mailbox was deleted although its share stayed open: %v", err)
+		}
+		mail.calls = nil
+		del()
+		want := info.Address + "|" + bo.Address + "|INBOX|"
+		if len(mail.calls) != 1 || mail.calls[0] != want {
+			t.Fatalf("the helper got %q, want %q", mail.calls, want)
+		}
+		if _, err := st.MailboxByID(ctx, store.Staff, bo.ID); err == nil {
+			t.Fatal("the mailbox was not deleted")
 		}
 	})
 }

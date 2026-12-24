@@ -189,6 +189,10 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 	if n > l.RcptPerMsg {
 		return "", s.limit(ctx, l, "recipients per message", refuse("too many recipients (at most %d per message)", l.RcptPerMsg))
 	}
+	// The hourly and daily limits count what the message really reaches:
+	// an alias of this server counts as every address it leads to, because
+	// Postfix expands it only after this (store.Fanout).
+	n = fanout(ctx, s.Store, s.Log, p.rcpts)
 	// send_log misses what parallel connections let through but have not
 	// logged yet: those recipients are held until this one is logged.
 	h := pend.Hold(sendcount.Web(uid), sendcount.Customer(l.CustomerID))
@@ -353,4 +357,26 @@ func stripExtension(addr string) string {
 		return base + "@" + domain
 	}
 	return addr
+}
+
+// Fanouter counts how many addresses recipients reach once Postfix has
+// expanded this server's aliases (store.Store does).
+type Fanouter interface {
+	Fanout(ctx context.Context, rcpts []string) (int, error)
+}
+
+// fanout is what the recipients count for against the per-hour and
+// per-day limits: at least one each, more for an alias of this server. A
+// store without Fanout, or a database error, counts each one once.
+func fanout(ctx context.Context, st any, log *slog.Logger, rcpts []string) int {
+	f, ok := st.(Fanouter)
+	if !ok || len(rcpts) == 0 {
+		return len(rcpts)
+	}
+	n, err := f.Fanout(ctx, rcpts)
+	if err != nil {
+		log.Error("submit: alias expansion", "err", err)
+		return len(rcpts)
+	}
+	return max(n, len(rcpts))
 }

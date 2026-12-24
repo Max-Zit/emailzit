@@ -253,8 +253,14 @@ func (s *Server) apply(ctx context.Context, r Request) (err error) {
 	last := r
 	s.last = &last
 	sysResolver := s.systemResolverPossible(ctx)
+	// Valkey off the loopback port before Rspamd's files are written, so
+	// redis.conf names the socket only once the socket is there.
+	valkeySocket := ""
+	if rspamdInstalled() {
+		valkeySocket = s.ensureValkey(ctx)
+	}
 	files, err := mailconf.Render(mailconf.Settings{Hostname: host, MaxMessageMB: r.MaxMessageMB, DBName: s.DBName,
-		CertFile: s.CertFile, KeyFile: s.KeyFile, Relay: relay, RelayUser: relayUser, RelayPassword: relayPass, ClamAV: clam, IPv4Only: r.IPv4Only, PolicySocket: s.policySocket(), Rspamd: rspamdInstalled(),
+		CertFile: s.CertFile, KeyFile: s.KeyFile, Relay: relay, RelayUser: relayUser, RelayPassword: relayPass, ClamAV: clam, IPv4Only: r.IPv4Only, PolicySocket: s.policySocket(), Rspamd: rspamdInstalled(), ValkeySocket: valkeySocket,
 		AuthPolicyToken: s.authPolicyToken(), Unbound: unboundInstalled(), SystemResolver: sysResolver, AllowRiskyAttachments: r.AllowRiskyAttachments, AllowDMARCFailures: r.AllowDMARCFailures, SpamhausDQS: r.SpamhausDQS, SpamhausOff: r.SpamhausOff,
 		TLSPolicySocket: s.tlsPolicySocket(), OutboundIPs: presentAddrs(r.OutboundIPs), Routes: r.Routes})
 	if err != nil {

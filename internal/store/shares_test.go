@@ -104,3 +104,93 @@ func TestMailboxShares(t *testing.T) {
 		}
 	})
 }
+
+// ShareOf only looks; SharesGoingAway names every share a deletion ends,
+// on both sides, for one mailbox or a whole domain, and never another
+// customer's.
+func TestSharesGoingAway(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	scopeA := Scope{CustomerID: f.a.ID}
+	marko, err := f.st.CreateMailbox(ctx, Staff, NewMailbox{DomainID: f.da.ID, LocalPart: "marko", Password: pw})
+	must(t, err)
+	d2, err := f.st.CreateDomain(ctx, Staff, f.a.ID, "second-a.test", true)
+	must(t, err)
+	zed, err := f.st.CreateMailbox(ctx, Staff, NewMailbox{DomainID: d2.ID, LocalPart: "zed", Password: pw})
+	must(t, err)
+	_, _, err = f.st.AddShare(ctx, scopeA, f.ana.ID, marko.ID, "INBOX", ShareRead)
+	must(t, err)
+	_, _, err = f.st.AddShare(ctx, scopeA, marko.ID, zed.ID, "Sales", ShareWrite)
+	must(t, err)
+
+	if _, _, err := f.st.ShareOf(ctx, scopeA, f.ana.ID, marko.ID, "INBOX"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.st.ShareOf(ctx, scopeA, f.ana.ID, marko.ID, "Other"); err != ErrNotFound {
+		t.Fatalf("a share that does not exist: %v", err)
+	}
+	if _, _, err := f.st.ShareOf(ctx, Scope{CustomerID: f.b.ID}, f.ana.ID, marko.ID, "INBOX"); err == nil {
+		t.Fatal("another customer found the share")
+	}
+	if all, _ := f.st.AllShares(ctx); len(all) != 2 {
+		t.Fatalf("ShareOf changed something: %+v", all)
+	}
+
+	names := func(list []Share, err error) string {
+		t.Helper()
+		must(t, err)
+		var out []string
+		for _, x := range list {
+			out = append(out, x.OwnerAddress+">"+x.WithAddress)
+		}
+		return strings.Join(out, ",")
+	}
+	if got := names(f.st.SharesGoingAway(ctx, scopeA, marko.ID, "")); got != f.ana.Address+">"+marko.Address+","+marko.Address+">"+zed.Address {
+		t.Errorf("marko's deletion ends %q", got)
+	}
+	if got := names(f.st.SharesGoingAway(ctx, Staff, "", d2.ID)); got != marko.Address+">"+zed.Address {
+		t.Errorf("the second domain's deletion ends %q", got)
+	}
+	if got := names(f.st.SharesGoingAway(ctx, Scope{CustomerID: f.b.ID}, marko.ID, "")); got != "" {
+		t.Errorf("another customer sees %q", got)
+	}
+	if _, err := f.st.SharesGoingAway(ctx, Staff, marko.ID, d2.ID); err == nil {
+		t.Error("a mailbox and a domain at once were accepted")
+	}
+}
+
+// Fanout counts an alias of this server as the distinct addresses it
+// reaches, aliases of aliases included, loops and the mailbox's own copy
+// handled, an extension stripped the way Postfix does; a mailbox or a
+// foreign address is one, and an alias of an unverified domain is not
+// expanded by Postfix and so counts once too.
+func TestFanout(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	scopeA := Scope{CustomerID: f.a.ID}
+	mk := func(local string, dest ...string) {
+		t.Helper()
+		if _, err := f.st.CreateAlias(ctx, scopeA, f.da.ID, local, dest, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk("team", "x1@ext.test", "x2@ext.test", "x3@ext.test", f.ana.Address)
+	mk("all", "team@a.test", "x3@ext.test", "y1@ext.test")
+	cases := map[string]int{
+		f.ana.Address:      1,
+		"nobody@ext.test":  1,
+		"team@a.test":      4,
+		"TEAM+news@a.test": 4,
+		"all@a.test":       5, // x1 x2 x3 ana y1: the repeated x3 counts once
+	}
+	for addr, want := range cases {
+		got, err := f.st.Fanout(ctx, []string{addr})
+		must(t, err)
+		if got != want {
+			t.Errorf("%s counts %d, want %d", addr, got, want)
+		}
+	}
+	if got, _ := f.st.Fanout(ctx, []string{"team@a.test", "nobody@ext.test"}); got != 5 {
+		t.Errorf("two recipients count %d", got)
+	}
+}

@@ -80,7 +80,7 @@ func (c *localKeyCache) get(ctx context.Context, now time.Time, fresh bool) ([]b
 	}
 	if !c.tried.IsZero() && now.Sub(c.tried) < localKeyRetry {
 		if c.key == nil {
-			return nil, errors.New("the local HostZit was asked a moment ago")
+			return nil, logOnlyErr("the local HostZit was asked a moment ago")
 		}
 		return c.key, nil
 	}
@@ -120,7 +120,7 @@ func fetchLocalProofKey(ctx context.Context) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, errors.New("the local HostZit answered " + strconv.Itoa(resp.StatusCode))
+		return nil, logOnlyErr("the local HostZit answered " + strconv.Itoa(resp.StatusCode))
 	}
 	var out struct {
 		Key string `json:"key"`
@@ -130,7 +130,7 @@ func fetchLocalProofKey(ctx context.Context) ([]byte, error) {
 	}
 	k, err := base64.StdEncoding.DecodeString(out.Key)
 	if err != nil || len(k) < 32 {
-		return nil, errors.New("the local HostZit's key cannot be used")
+		return nil, logOnlyErr("the local HostZit's key cannot be used")
 	}
 	return k, nil
 }
@@ -161,3 +161,7 @@ func (s *Server) localProofOK(r *http.Request, body []byte) bool {
 	}
 	return match(key)
 }
+
+// logOnlyErr is an error that only goes into the log, never onto a page
+// (so it is no text of the catalogs).
+func logOnlyErr(s string) error { return errors.New(s) }

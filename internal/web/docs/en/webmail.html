@@ -25,11 +25,13 @@
   <li><b>Usage</b>: how much of the quota is used.</li>
   <li><b>Password</b>: the user changes the web password here (at least 12 characters).</li>
   <li><b>App passwords</b>: one per program or device, shown once when created; a lost device means deleting its app password. The page also shows the settings for mail programs and offers an Apple profile (<code>.mobileconfig</code>) for iPhone, iPad and Mac.</li>
+  <li>Changing the web password <b>leaves the app passwords working</b>, because mail programs sign in with those and not with it: a forgotten password should not stop the phone. If somebody else knows the old one, tick <i>revoke my app passwords too</i> under the password form, or use <b>Revoke all app passwords</b>; after that every mail program needs a new one.</li>
   <li>If an administrator of the mail server opened the mailbox to help with a question, this page says when.</li>
 </ul>
 <h2>Auto-reply and filters</h2>
 <ul>
   <li><b>Auto-reply</b>: a text (and optional subject) sent to senders while it is on, optionally only between two dates; the same sender gets it again only after the chosen number of days. Mailing lists, automatic messages and spam never get an auto-reply.</li>
   <li><b>Filters</b> sort incoming mail: when the sender, the recipients or the subject contain a text, move the message to a folder, mark it read or delete it. The first matching filter decides.</li>
+  <li>A text pasted from somewhere else may carry invisible control characters. They are refused with a plain message, because the mail server would otherwise refuse the whole set of filters and the reason would not be visible anywhere.</li>
   <li><b>Spam</b>: how much spam goes to Junk (or the level of the whole account), and the user's own allowed senders (never Junk) and blocked senders (always Junk).</li>
 </ul>

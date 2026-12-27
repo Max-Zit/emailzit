@@ -357,7 +357,7 @@ func TestSetPasswordPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetMailboxPassword(ctx, store.Staff, m.ID, "set-by-staff-123456"); err != nil {
+	if _, err := st.SetMailboxPassword(ctx, store.Staff, m.ID, "set-by-staff-123456", false); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := get(setPasswordPath + "?t=" + secret2); code != http.StatusNotFound {

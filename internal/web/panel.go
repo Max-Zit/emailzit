@@ -416,10 +416,9 @@ func (s *Server) handleCustomerCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "customer.create", "customer:"+c.ID, "%s (package %s)", c.Name, c.PackageName)
-	if s.Mail != nil {
-		if err := s.Mail.CustomerCreated(r.Context(), c); err != nil {
-			s.log.Error("customer mail directory", "customer", c.ID, "err", err)
-		}
+	if !s.customerDirMade(r.Context(), c) {
+		s.redirectErr(w, r, "/customers/"+c.ID, "Customer created, but the mail server did not make its mail directory. It is made with the first mailbox; look at the mail helper if that fails too.")
+		return
 	}
 	s.redirect(w, r, "/customers/"+c.ID, "Customer created.")
 }
@@ -790,17 +789,24 @@ func (s *Server) handleDomainDelete(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/domains/"+dom.ID, "The mail server did not close the shared folders of this domain; nothing was deleted. Try again.")
 		return
 	}
+	// Its mail can only be moved away once the rows are gone, so ask first
+	// whether the helper is there at all (helperorder.go, finding N2).
+	if err := s.helperThere(r.Context()); err != nil {
+		s.log.Error("the mail helper does not answer before a deletion", "domain", dom.Name, "err", err)
+		s.redirectErr(w, r, "/domains/"+dom.ID, "The mail server does not answer, so the mail of this domain could not be moved away; nothing was deleted. Try again.")
+		return
+	}
 	if err := s.store.DeleteDomain(r.Context(), scopeOf(r), dom.ID); err != nil {
 		s.redirectErr(w, r, "/domains/"+dom.ID, mailErr(err))
 		return
 	}
-	s.audit(r, "domain.delete", "domain:"+dom.Name, "deleted with %d mailboxes and %d aliases", dom.Mailboxes, dom.Aliases)
 	s.publishDNS(r.Context(), dom.ID, true, dom)
-	if s.Mail != nil {
-		if err := s.Mail.DomainDeleted(r.Context(), dom); err != nil {
-			s.log.Error("removing the mail files of a domain", "domain", dom.Name, "err", err)
-		}
+	if !s.mailGoneAway(r.Context(), "domain", dom.CustomerID, dom.Name, "") {
+		s.audit(r, "domain.delete", "domain:"+dom.Name, "deleted with %d mailboxes and %d aliases, but its mail was NOT moved away", dom.Mailboxes, dom.Aliases)
+		s.redirectErr(w, r, "/domains", "Domain deleted, but the mail server did not move its mail away. The panel tries again by itself; the administrators were told.")
+		return
 	}
+	s.audit(r, "domain.delete", "domain:"+dom.Name, "deleted with %d mailboxes and %d aliases", dom.Mailboxes, dom.Aliases)
 	s.redirect(w, r, "/domains", "Domain deleted.")
 }
 
@@ -833,6 +839,10 @@ func (s *Server) handleMailboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pkg, _ := strconv.ParseInt(r.FormValue("package"), 10, 64)
+	// Mail of an address of this name that was deleted earlier may still
+	// lie at the path Dovecot will use; it is moved aside now, while there
+	// is no row for it (helperorder.go, finding N2).
+	s.clearLeftoverMail(r.Context(), dom.CustomerID, dom.Name, strings.ToLower(strings.TrimSpace(r.FormValue("local"))))
 	m, err := s.store.CreateMailbox(r.Context(), scopeOf(r), store.NewMailbox{DomainID: dom.ID, LocalPart: r.FormValue("local"),
 		DisplayName: r.FormValue("display_name"), Password: r.FormValue("password"), QuotaMB: formInt(r, "quota_mb"), PackageID: pkg})
 	if err != nil {
@@ -840,7 +850,11 @@ func (s *Server) handleMailboxCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "mailbox.create", "mailbox:"+m.Address, "plan %s, %d MB", m.PackageName, m.QuotaMB)
-	s.syncSpam(r.Context(), m.CustomerID, m.Address)
+	if err := s.syncSpam(r.Context(), m.CustomerID, m.Address); err != nil {
+		// The mailbox is there and works; only its spam script is not.
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "Mailbox created, but the mail server did not take its spam settings. Save them again in a moment.")
+		return
+	}
 	s.redirect(w, r, "/mailboxes/"+m.ID, "Mailbox created.")
 }
 
@@ -992,15 +1006,49 @@ func (s *Server) handleMailboxPassword(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, "The passwords do not match.")
 		return
 	}
-	if err := s.store.SetMailboxPassword(r.Context(), scopeOf(r), m.ID, r.FormValue("password")); err != nil {
+	// Mail programs sign in with app passwords only, so a new web password
+	// alone does not shut anybody out of IMAP or SMTP. It is taken away
+	// only when staff tick it, because a forgotten password is the usual
+	// reason and that must not stop everybody's phone (finding N1).
+	revoke := r.FormValue("revoke_apps") == "1"
+	gone, err := s.store.SetMailboxPassword(r.Context(), scopeOf(r), m.ID, r.FormValue("password"), revoke)
+	if err != nil {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
 		return
 	}
 	// A new password is often set BECAUSE the old one is in the wrong
 	// hands, so the connections open with the old one go too.
 	s.cutMailSessions(r.Context(), m.Address)
-	s.audit(r, "mailbox.password", "mailbox:"+m.Address, "web password set; the mail user was signed out and the open connections cut")
+	if revoke {
+		s.audit(r, "mailbox.password", "mailbox:"+m.Address, "web password set; signed out, open connections cut and %d app password(s) revoked", gone)
+		s.redirect(w, r, "/mailboxes/"+m.ID, "Password changed and the app passwords revoked. Every mail program of this mailbox needs a new app password.")
+		return
+	}
+	left, _ := s.store.CountAppPasswords(r.Context(), m.ID)
+	s.audit(r, "mailbox.password", "mailbox:"+m.Address, "web password set; signed out and open connections cut, %d app password(s) LEFT in place", left)
+	if left > 0 {
+		s.redirect(w, r, "/mailboxes/"+m.ID, "Password changed. The app passwords still work: mail programs sign in with those, not with this password.")
+		return
+	}
 	s.redirect(w, r, "/mailboxes/"+m.ID, "Password changed.")
+}
+
+// handleMailboxAppPasswordsDelete revokes every app password of a mailbox
+// at once: after a break-in that is what cuts the mail programs off
+// (finding N1).
+func (s *Server) handleMailboxAppPasswordsDelete(w http.ResponseWriter, r *http.Request) {
+	m := s.loadMailbox(w, r)
+	if m == nil {
+		return
+	}
+	n, err := s.store.DeleteAppPasswords(r.Context(), m.ID)
+	if err != nil {
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
+		return
+	}
+	s.cutMailSessions(r.Context(), m.Address)
+	s.audit(r, "mailbox.apppassword.delete", "mailbox:"+m.Address, "all %d app password(s) revoked", n)
+	s.redirect(w, r, "/mailboxes/"+m.ID, "Every app password of this mailbox is revoked. Its mail programs need a new one.")
 }
 
 func (s *Server) handleMailboxReset2FA(w http.ResponseWriter, r *http.Request) {
@@ -1043,16 +1091,24 @@ func (s *Server) handleMailboxDelete(w http.ResponseWriter, r *http.Request) {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, "The mail server did not close the shared folders of this mailbox; nothing was deleted. Try again.")
 		return
 	}
+	// The mail can only be moved away once the row is gone, so ask first
+	// whether the helper is there at all (helperorder.go, finding N2).
+	if err := s.helperThere(r.Context()); err != nil {
+		s.log.Error("the mail helper does not answer before a deletion", "mailbox", m.Address, "err", err)
+		s.redirectErr(w, r, "/mailboxes/"+m.ID, "The mail server does not answer, so its mail could not be moved away; nothing was deleted. Try again.")
+		return
+	}
 	if err := s.store.DeleteMailbox(r.Context(), scopeOf(r), m.ID); err != nil {
 		s.redirectErr(w, r, "/mailboxes/"+m.ID, mailErr(err))
 		return
 	}
-	s.audit(r, "mailbox.delete", "mailbox:"+m.Address, "deleted")
-	if s.Mail != nil {
-		if err := s.Mail.MailboxDeleted(r.Context(), m); err != nil {
-			s.log.Error("removing the mail files of a mailbox", "mailbox", m.Address, "err", err)
-		}
+	_, dom, _ := cutAt(m.Address)
+	if !s.mailGoneAway(r.Context(), "mailbox", m.CustomerID, dom, m.LocalPart) {
+		s.audit(r, "mailbox.delete", "mailbox:"+m.Address, "deleted, but its mail was NOT moved away")
+		s.redirectErr(w, r, "/domains/"+m.DomainID, "Mailbox deleted, but the mail server did not move its mail away. The panel tries again by itself; the administrators were told.")
+		return
 	}
+	s.audit(r, "mailbox.delete", "mailbox:"+m.Address, "deleted")
 	s.redirect(w, r, "/domains/"+m.DomainID, "Mailbox deleted.")
 }
 

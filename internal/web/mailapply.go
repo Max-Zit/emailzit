@@ -108,15 +108,16 @@ func (h *HelperMail) CustomerCreated(ctx context.Context, c *store.Customer) err
 	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionCustomer, Customer: c.ID, UID: c.UID()})
 }
 
-// DomainDeleted moves the domain's mail to the trash.
-func (h *HelperMail) DomainDeleted(ctx context.Context, d *store.Domain) error {
-	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionTrash, Customer: d.CustomerID, Domain: d.Name})
+// Trash moves the mail of a domain or one mailbox away. It answers without
+// doing anything when there is nothing at that path, so it is also the way
+// to clear a leftover before a new mailbox gets the path.
+func (h *HelperMail) Trash(ctx context.Context, customerID, domain, local string) error {
+	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionTrash, Customer: customerID, Domain: domain, Local: local})
 }
 
-// MailboxDeleted moves the mailbox's mail to the trash.
-func (h *HelperMail) MailboxDeleted(ctx context.Context, m *store.Mailbox) error {
-	_, dom, _ := cutAt(m.Address)
-	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionTrash, Customer: m.CustomerID, Domain: dom, Local: m.LocalPart})
+// Ping asks whether the helper answers at all.
+func (h *HelperMail) Ping(ctx context.Context) error {
+	return h.C.Call(ctx, mailhelper.Request{Action: mailhelper.ActionPing})
 }
 
 func cutAt(a string) (string, string, bool) {
@@ -173,9 +174,16 @@ func (s *Server) SyncMail(ctx context.Context) {
 	for _, d := range doms {
 		s.installDKIM(ctx, d.ID)
 	}
+	// mail of deleted mailboxes the helper did not move away earlier
+	s.retryMailLeftovers(ctx)
 	// the rights of the shared folders live in the mail store, which a
 	// backup of the panel does not hold: write them again
 	s.syncShares(ctx)
+	// The same holds for the spam scripts: they are files in the mail
+	// store, and until 0.19 nothing wrote them again, so a setting the
+	// helper had refused stayed wrong until somebody saved it once more.
+	// An empty customer means every mailbox of the server.
+	_ = s.syncSpam(ctx, "", "")
 }
 
 // installDKIM makes sure the domain has a key and the helper has it.

@@ -358,10 +358,29 @@ func (s *Server) setMailboxDisabled(ctx context.Context, m *store.Mailbox, disab
 	return nil
 }
 
-// apiMailboxSignOut ends every session and webmail token of a mailbox.
-// The app passwords of mail programs are left alone: ending those would
-// silently stop the mail on somebody's phone, which is a different
-// decision from signing a session out.
+// signOutMailbox ends the sessions and webmail tokens of a mailbox, and its
+// app passwords as well when revoke is set. It is shared by the call and
+// the approved request, so both cut the open connections (finding N1).
+func (s *Server) signOutMailbox(ctx context.Context, m *store.Mailbox, revoke bool) (sessions, apps int, err error) {
+	sessions, err = s.store.SignOutMailbox(ctx, store.Staff, m.ID)
+	if err != nil {
+		return 0, 0, err
+	}
+	if revoke {
+		if apps, err = s.store.DeleteAppPasswords(ctx, m.ID); err != nil {
+			return sessions, 0, err
+		}
+	}
+	// Signing out has to reach the connection a mail program is holding
+	// open, or "every session ended" is not true of the one that matters.
+	s.cutMailSessions(ctx, m.Address)
+	return sessions, apps, nil
+}
+
+// apiMailboxSignOut ends every session and webmail token of a mailbox. The
+// app passwords of mail programs are kept unless revoke_app_passwords is
+// set: ending those silently stops the mail on somebody's phone, which is a
+// different decision from signing a session out, so the caller says it.
 func (s *Server) apiMailboxSignOut(w http.ResponseWriter, r *http.Request) {
 	key, done := s.apiNeedKey(w, r)
 	if done {
@@ -371,22 +390,34 @@ func (s *Server) apiMailboxSignOut(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		return
 	}
-	if apiWaits(apiToken(r), true) {
-		s.apiStoreApproval(w, r, key, apiActionMailboxSignOut, "mailbox:"+m.Address,
-			"every session of "+m.Address+" is ended", map[string]any{"mailbox_id": m.ID})
+	var in struct {
+		Revoke bool `json:"revoke_app_passwords"`
+	}
+	if r.ContentLength > 0 && !decodeJSON(w, r, &in) {
 		return
 	}
-	n, err := s.store.SignOutMailbox(r.Context(), store.Staff, m.ID)
+	if apiWaits(apiToken(r), true) {
+		what := "every session of " + m.Address + " is ended"
+		if in.Revoke {
+			what += ", and its app passwords are revoked"
+		}
+		s.apiStoreApproval(w, r, key, apiActionMailboxSignOut, "mailbox:"+m.Address,
+			what, map[string]any{"mailbox_id": m.ID, "revoke_app_passwords": in.Revoke})
+		return
+	}
+	n, apps, err := s.signOutMailbox(r.Context(), m, in.Revoke)
 	if err != nil {
 		storeAPIError(w, err)
 		return
 	}
-	// Signing out has to reach the connection a mail program is holding
-	// open, or "every session ended" is not true of the one that matters.
-	s.cutMailSessions(r.Context(), m.Address)
+	kept := "app passwords of mail programs were kept"
+	if in.Revoke {
+		kept = fmt.Sprintf("%d app password(s) revoked", apps)
+	}
 	s.auditFor(r, m.CustomerID, "api:"+apiToken(r).Name, "mailbox.sign-out", "mailbox:"+m.Address,
-		"%d session(s) of %s were ended over the API, the open connections cut; app passwords of mail programs were kept", n, m.Address)
-	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address, "sessions_ended": n})
+		"%d session(s) of %s were ended over the API, the open connections cut; %s", n, m.Address, kept)
+	s.apiWriteAnswer(w, r, key, http.StatusOK, map[string]any{"mailbox_id": m.ID, "address": m.Address,
+		"sessions_ended": n, "app_passwords_revoked": apps})
 }
 
 // noticeManyDisabled warns the administrators when a token switches off
@@ -484,12 +515,17 @@ func (s *Server) createMailboxWithLink(ctx context.Context, d *store.Domain, loc
 		}
 		n.PackageID = p.ID
 	}
+	// Mail of an address of this name deleted earlier is moved aside while
+	// there is still no row for it (helperorder.go, finding N2).
+	s.clearLeftoverMail(ctx, d.CustomerID, d.Name, strings.ToLower(strings.TrimSpace(local)))
 	m, err := s.store.CreateMailbox(ctx, store.Staff, n)
 	if err != nil {
 		return nil, nil, err
 	}
-	// The spam scripts of the new mailbox, as the panel writes them.
-	s.syncSpam(ctx, m.CustomerID, m.Address)
+	// The spam scripts of the new mailbox, as the panel writes them. A
+	// refusal is told to the administrators (helperorder.go); the mailbox
+	// itself is made, so the call does not fail on it.
+	_ = s.syncSpam(ctx, m.CustomerID, m.Address)
 	secret, link, err := s.store.CreatePasswordLink(ctx, m.ID, to, by)
 	if err != nil {
 		return nil, nil, err
@@ -827,11 +863,12 @@ func (s *Server) registerAPIApprovals() {
 		return s.setMailboxDisabled(ctx, m, false)
 	})
 	s.registerAPIApproval(apiActionMailboxSignOut, func(ctx context.Context, a *store.Approval, body []byte) error {
-		m, _, err := mailboxOf(ctx, body)
+		m, in, err := mailboxOf(ctx, body)
 		if err != nil {
 			return err
 		}
-		_, err = s.store.SignOutMailbox(ctx, store.Staff, m.ID)
+		revoke, _ := in["revoke_app_passwords"].(bool)
+		_, _, err = s.signOutMailbox(ctx, m, revoke)
 		return err
 	})
 	s.registerAPIApproval(apiActionMailboxForward, func(ctx context.Context, a *store.Approval, body []byte) error {

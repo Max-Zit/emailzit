@@ -26,14 +26,22 @@ func newSpamForm(action string, sp *store.MailboxSpam) *spamForm {
 }
 
 // syncSpam asks the helper to rewrite the spam scripts of a customer, or of
-// one mailbox when address is set.
-func (s *Server) syncSpam(ctx context.Context, customerID, address string) {
+// one mailbox when address is set (both empty: every mailbox of the server).
+// The settings are already in the database when this runs, so a refusal is
+// errSavedNotApplied, never a silent line in the log (helperorder.go).
+func (s *Server) syncSpam(ctx context.Context, customerID, address string) error {
 	if s.Mail == nil {
-		return
+		return nil
 	}
 	if err := s.Mail.Spam(ctx, customerID, address); err != nil {
-		s.log.Warn("spam scripts", "customer", customerID, "mailbox", address, "err", err)
+		object := "customer:" + customerID
+		if address != "" {
+			object = "mailbox:" + address
+		}
+		s.mailStepFailed(ctx, "spam scripts", object, err)
+		return errSavedNotApplied
 	}
+	return nil
 }
 
 // Spam rewrites spam scripts through the helper.
@@ -62,13 +70,17 @@ func (s *Server) saveMailboxSpam(r *http.Request, sc store.Scope, m *store.Mailb
 	if err := s.store.SetMailboxSpam(r.Context(), sc, m.ID, level, allow, block); err != nil {
 		return err
 	}
-	s.syncSpam(r.Context(), m.CustomerID, m.Address)
+	syncErr := s.syncSpam(r.Context(), m.CustomerID, m.Address)
 	by := m.Address // the mail user
 	if u := userFrom(r); u != nil {
 		by = u.Username
 	}
-	s.auditAs(r, by, "mailbox.spam", "mailbox:"+m.Address, "level %q, %d allowed, %d blocked senders", level, len(allow), len(block))
-	return nil
+	note := ""
+	if syncErr != nil {
+		note = ", NOT written to the mail server"
+	}
+	s.auditAs(r, by, "mailbox.spam", "mailbox:"+m.Address, "level %q, %d allowed, %d blocked senders%s", level, len(allow), len(block), note)
+	return syncErr
 }
 
 // errUser is a message for the user (translated when shown).
@@ -112,8 +124,16 @@ func (s *Server) handleCustomerSpam(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, r, err)
 		return
 	}
-	s.syncSpam(r.Context(), c.ID, "")
-	s.audit(r, "customer.spam", "customer:"+c.ID, "spam level %q", level)
+	syncErr := s.syncSpam(r.Context(), c.ID, "")
+	note := ""
+	if syncErr != nil {
+		note = ", NOT written to the mail server"
+	}
+	s.audit(r, "customer.spam", "customer:"+c.ID, "spam level %q%s", level, note)
+	if syncErr != nil {
+		s.redirectErr(w, r, "/customers/"+c.ID, savedNotApplied)
+		return
+	}
 	s.redirect(w, r, "/customers/"+c.ID, "Spam settings saved.")
 }
 
@@ -124,6 +144,8 @@ func spamErr(err error) string {
 		return label("At most 200 entries per list.")
 	case errors.Is(err, sieve.ErrBadSender):
 		return label("Each entry must be an address (ana@example.com) or a whole domain (example.com).")
+	case errors.Is(err, errSavedNotApplied):
+		return label(savedNotApplied)
 	}
 	if e, ok := err.(errUser); ok {
 		return string(e)

@@ -124,6 +124,7 @@ func (s *Server) mailUserRoutes(mux *http.ServeMux) {
 	m("POST /mail/password", s.handleMailPassword)
 	m("POST /mail/apppasswords", s.handleMailAppPasswordCreate)
 	m("POST /mail/apppasswords/{id}/delete", s.handleMailAppPasswordDelete)
+	m("POST /mail/apppasswords/delete-all", s.handleMailAppPasswordsDelete)
 	s.webmailRoutes(m)
 	m("GET /mail/mobileconfig", s.handleMobileconfig)
 	m("GET /mail/filters", s.handleFilters)
@@ -412,8 +413,41 @@ func (s *Server) handleMailPassword(w http.ResponseWriter, r *http.Request) {
 		s.showMailHome(w, r, http.StatusBadRequest, &mailHomeData{}, err.Error())
 		return
 	}
-	s.auditAs(r, m.Address, "mail.password", "mailbox:"+m.Address, "own web password changed; other sessions signed out")
+	// The app passwords are what mail programs sign in with, so a new web
+	// password leaves them working. The user says whether the old one is in
+	// the wrong hands (finding N1).
+	if r.FormValue("revoke_apps") == "1" {
+		n, err := s.store.DeleteAppPasswords(r.Context(), m.ID)
+		if err != nil {
+			s.showMailHome(w, r, http.StatusInternalServerError, &mailHomeData{}, mailErr(err))
+			return
+		}
+		s.cutMailSessions(r.Context(), m.Address)
+		s.auditAs(r, m.Address, "mail.password", "mailbox:"+m.Address, "own web password changed; other sessions signed out and %d app password(s) revoked", n)
+		s.redirect(w, r, "/mail", "Password changed and the app passwords revoked. Every mail program of this address needs a new app password.")
+		return
+	}
+	left, _ := s.store.CountAppPasswords(r.Context(), m.ID)
+	s.auditAs(r, m.Address, "mail.password", "mailbox:"+m.Address, "own web password changed; other sessions signed out, %d app password(s) left in place", left)
+	if left > 0 {
+		s.redirect(w, r, "/mail", "Password changed. Your app passwords still work: mail programs sign in with those, not with this password.")
+		return
+	}
 	s.redirect(w, r, "/mail", "Password changed.")
+}
+
+// handleMailAppPasswordsDelete revokes every app password of the mailbox at
+// once (finding N1).
+func (s *Server) handleMailAppPasswordsDelete(w http.ResponseWriter, r *http.Request) {
+	m := mailboxFrom(r)
+	n, err := s.store.DeleteAppPasswords(r.Context(), m.ID)
+	if err != nil {
+		s.redirectErr(w, r, "/mail", mailErr(err))
+		return
+	}
+	s.cutMailSessions(r.Context(), m.Address)
+	s.auditAs(r, m.Address, "mail.apppassword.delete", "mailbox:"+m.Address, "all %d app password(s) revoked", n)
+	s.redirect(w, r, "/mail", "Every app password is revoked. Your mail programs need a new one.")
 }
 
 func (s *Server) handleMailAppPasswordCreate(w http.ResponseWriter, r *http.Request) {

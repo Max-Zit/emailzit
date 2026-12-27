@@ -42,6 +42,27 @@ type Settings struct {
 
 var dateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
+// hasControl reports whether s holds a control character. quote() escapes
+// the backslash and the quote, so nothing can break out of a Sieve string -
+// but a control character travels into the script and Dovecot then refuses
+// the WHOLE script, and the person only reads that the filters could not be
+// saved. The folder name was checked since the beginning; the texts were
+// not (finding N6). Newlines and tabs are part of an auto-reply text, so
+// they are allowed where a text may have several lines.
+func hasControl(s string, allowNewlines bool) bool {
+	for _, r := range s {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			if !allowNewlines {
+				return true
+			}
+		case r < 0x20 || r == 0x7f:
+			return true
+		}
+	}
+	return false
+}
+
 // Validate checks and normalizes the settings.
 func (s *Settings) Validate() error {
 	a := &s.AutoReply
@@ -51,6 +72,12 @@ func (s *Settings) Validate() error {
 	}
 	if a.On && strings.TrimSpace(a.Body) == "" {
 		return errors.New("write the text of the auto-reply")
+	}
+	if hasControl(a.Subject, false) {
+		return errors.New("the subject of the auto-reply may not hold control characters")
+	}
+	if hasControl(a.Body, true) {
+		return errors.New("the text of the auto-reply may not hold control characters")
 	}
 	for _, d := range []string{a.From, a.Until} {
 		if d != "" {
@@ -74,9 +101,11 @@ func (s *Settings) Validate() error {
 			return errors.New("unknown filter field")
 		case r.Value == "" || len(r.Value) > 200:
 			return errors.New("each filter needs a text to look for (up to 200 characters)")
+		case hasControl(r.Value, false):
+			return errors.New("the text of a filter may not hold control characters")
 		case r.Action != "move" && r.Action != "read" && r.Action != "delete":
 			return errors.New("unknown filter action")
-		case r.Action == "move" && (r.Folder == "" || len(r.Folder) > 100 || strings.ContainsAny(r.Folder, "\x00\r\n*%")):
+		case r.Action == "move" && (r.Folder == "" || len(r.Folder) > 100 || strings.ContainsAny(r.Folder, "*%") || hasControl(r.Folder, false)):
 			return errors.New("choose the folder of the filter")
 		}
 	}

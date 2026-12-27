@@ -50,6 +50,7 @@ func uiTexts(t *testing.T) map[string]bool {
 	out["The name is already used."] = true
 	out["Not found."] = true
 	out["The mail server refused the message: %s"] = true
+	out[savedNotApplied] = true
 	out[errNoZone.Error()] = true
 	out[oldHostZitNote] = true
 	out[unreachableNote] = true

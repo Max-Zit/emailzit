@@ -430,3 +430,9 @@ type Notice struct {
 type ApplyResult struct {
 	Notices []Notice `json:"notices,omitempty"`
 }
+
+// ValidLocalPart reports whether a local part is one the helper accepts, so
+// a caller can leave out a request the helper would refuse anyway.
+func ValidLocalPart(local string) bool {
+	return len(local) <= 64 && localRE.MatchString(local)
+}

@@ -25,11 +25,13 @@
   <li><b>Utilizzo</b>: quanta parte della quota è usata.</li>
   <li><b>Password</b>: qui l'utente cambia la password web (almeno 12 caratteri).</li>
   <li><b>Password per app</b>: una per programma o dispositivo, mostrata una sola volta alla creazione; un dispositivo perso significa eliminare la sua password per app. La pagina mostra anche le impostazioni per i programmi di posta e offre un profilo Apple (<code>.mobileconfig</code>) per iPhone, iPad e Mac.</li>
+  <li>Cambiare la password web <b>lascia funzionanti le password per le applicazioni</b>, perché i programmi di posta si collegano con quelle e non con essa: una password dimenticata non deve fermare il telefono. Se qualcun altro conosce la vecchia, spuntate sotto il modulo <i>revoca anche le mie password per le applicazioni</i>, oppure usate <b>Revoca tutte le password per le applicazioni</b>; dopo ogni programma di posta ne chiede una nuova.</li>
   <li>Se un amministratore del server di posta ha aperto la casella per aiutare con una domanda, questa pagina dice quando.</li>
 </ul>
 <h2>Risposta automatica e filtri</h2>
 <ul>
   <li><b>Risposta automatica</b>: un testo (e un oggetto facoltativo) inviato ai mittenti mentre è attiva, facoltativamente solo tra due date; lo stesso mittente la riceve di nuovo solo dopo il numero di giorni scelto. Mailing list, messaggi automatici e spam non ricevono mai una risposta automatica.</li>
   <li><b>Filtri</b> smistano la posta in arrivo: quando il mittente, i destinatari o l'oggetto contengono un testo, spostano il messaggio in una cartella, lo segnano come letto o lo eliminano. Decide il primo filtro corrispondente.</li>
+  <li>Un testo incollato da altrove può portare caratteri di controllo invisibili. Vengono rifiutati con un messaggio chiaro, perché altrimenti il server di posta rifiuterebbe l'intero insieme di filtri e il motivo non si vedrebbe da nessuna parte.</li>
   <li><b>Spam</b>: quanto spam va in Junk (o il livello dell'intero account), e i mittenti consentiti (mai Junk) e i mittenti bloccati (sempre Junk) dell'utente.</li>
 </ul>

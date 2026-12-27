@@ -25,11 +25,13 @@
   <li><b>Occupation</b> : la part du quota utilisée.</li>
   <li><b>Mot de passe</b> : l'utilisateur change ici le mot de passe web (au moins 12 caractères).</li>
   <li><b>Mots de passe d'application</b> : un par logiciel ou appareil, affiché une seule fois à la création ; un appareil perdu signifie supprimer son mot de passe d'application. La page affiche aussi les paramètres pour les logiciels de messagerie et propose un profil Apple (<code>.mobileconfig</code>) pour iPhone, iPad et Mac.</li>
+  <li>Changer le mot de passe web <b>laisse les mots de passe d'application fonctionner</b>, car les logiciels de messagerie se connectent avec ceux-là et non avec lui : un mot de passe oublié ne doit pas arrêter le téléphone. Si quelqu'un d'autre connaît l'ancien, cochez sous le formulaire <i>révoquer aussi mes mots de passe d'application</i>, ou utilisez <b>Révoquer tous les mots de passe d'application</b> ; après cela chaque logiciel de messagerie en demande un nouveau.</li>
   <li>Si un administrateur du serveur de messagerie a ouvert la boîte pour aider sur une question, cette page indique quand.</li>
 </ul>
 <h2>Réponse automatique et filtres</h2>
 <ul>
   <li><b>Réponse automatique</b> : un texte (et un objet facultatif) envoyé aux expéditeurs tant qu'elle est activée, éventuellement uniquement entre deux dates ; le même expéditeur ne la reçoit à nouveau qu'après le nombre de jours choisi. Les listes de diffusion, les messages automatiques et le spam ne reçoivent jamais de réponse automatique.</li>
   <li>Les <b>Filtres</b> trient le courrier entrant : lorsque l'expéditeur, les destinataires ou l'objet contiennent un texte, ils déplacent le message vers un dossier, le marquent comme lu ou le suppriment. Le premier filtre correspondant décide.</li>
+  <li>Un texte collé d'ailleurs peut porter des caractères de contrôle invisibles. Ils sont refusés avec un message clair, car sinon le serveur de messagerie refuserait tout le jeu de filtres et la raison ne serait visible nulle part.</li>
   <li><b>Spam</b> : la quantité de spam qui va dans Junk (ou le niveau de tout le compte), ainsi que les expéditeurs autorisés (jamais Junk) et bloqués (toujours Junk) propres à l'utilisateur.</li>
 </ul>

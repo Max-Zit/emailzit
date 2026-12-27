@@ -32,6 +32,7 @@
     <input name="name" required maxlength="60" placeholder="{{.T "for example Outlook on the laptop"}}" aria-label="{{.T "Program or device"}}">
     <button class="primary">{{template "icon" "plus"}}{{.T "Create app password"}}</button>
   </form>
+  {{if .Data.AppPasswords}}<form method="post" action="/mail/apppasswords/delete-all" class="mt" data-confirm="{{.T "Revoke every app password? Every one of your mail programs stops working until it gets a new one."}}"><button class="danger">{{.T "Revoke all app passwords"}}</button></form>{{end}}
 </section>
 <section class="panel">
   <h2>{{template "icon" "settings"}}{{.T "Settings for mail programs"}}</h2>
@@ -47,6 +48,8 @@
       <label>{{.T "New password"}}<input type="password" name="new" required minlength="12" autocomplete="new-password"></label>
       <label>{{.T "Repeat the password"}}<input type="password" name="new2" required minlength="12" autocomplete="new-password"></label>
     </div>
+    {{if .Data.AppPasswords}}<label class="check"><input type="checkbox" name="revoke_apps" value="1"> {{.T "Somebody else knows the old password: revoke my app passwords too"}}</label>
+    <small class="muted">{{.T "Your mail programs sign in with app passwords, not with this password. Without this tick they keep working after the change."}}</small>{{end}}
     <div><button class="secondary">{{.T "Change password"}}</button></div>
   </form>
 </section>

@@ -567,11 +567,10 @@ func (s *Server) apiCustomerCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		c, _ = s.store.CustomerByID(r.Context(), c.ID)
 	}
-	if s.Mail != nil {
-		if err := s.Mail.CustomerCreated(r.Context(), c); err != nil {
-			s.log.Error("customer mail directory", "customer", c.ID, "err", err)
-		}
-	}
+	// A refusal is told to the administrators (helperorder.go); the
+	// directory is made again with the first mailbox, so the call itself
+	// still answers with the customer.
+	_ = s.customerDirMade(r.Context(), c)
 	// a customer created by a link that serves only its own customers
 	// belongs to that link (E13), otherwise it could not see it
 	if l := s.apiLink(r); l != nil && !l.ScopeAll {

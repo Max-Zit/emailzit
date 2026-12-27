@@ -54,11 +54,16 @@
   </table></div>
   {{end}}
   {{if .User.CanWrite}}
-  <form method="post" action="/mailboxes/{{$m.ID}}/password" class="row mt">
-    <input type="password" name="password" required minlength="12" autocomplete="new-password" placeholder="{{.T "New password"}}" aria-label="{{.T "New password"}}">
-    <input type="password" name="password2" required minlength="12" autocomplete="new-password" placeholder="{{.T "Repeat the password"}}" aria-label="{{.T "Repeat the password"}}">
-    <button class="secondary">{{.T "Set password"}}</button>
+  <form method="post" action="/mailboxes/{{$m.ID}}/password" class="mt">
+    <div class="row">
+      <input type="password" name="password" required minlength="12" autocomplete="new-password" placeholder="{{.T "New password"}}" aria-label="{{.T "New password"}}">
+      <input type="password" name="password2" required minlength="12" autocomplete="new-password" placeholder="{{.T "Repeat the password"}}" aria-label="{{.T "Repeat the password"}}">
+      <button class="secondary">{{.T "Set password"}}</button>
+    </div>
+    {{if $m.AppPasswords}}<label class="check mt"><input type="checkbox" name="revoke_apps" value="1"> {{.T "The old password is in the wrong hands: revoke the app passwords too"}}</label>
+    <small class="muted">{{.T "Mail programs sign in with app passwords, not with this password. Without this tick the %d app password(s) of this mailbox keep working after the change." $m.AppPasswords}}</small>{{end}}
   </form>
+  {{if $m.AppPasswords}}<form method="post" action="/mailboxes/{{$m.ID}}/apppasswords/delete-all" class="mt" data-confirm="{{.T "Revoke every app password of this mailbox? Every mail program of the user stops working until it gets a new one."}}"><button class="danger">{{.T "Revoke all app passwords"}}</button></form>{{end}}
   <form method="post" action="/mailboxes/{{$m.ID}}/password-link" class="row mt">
     <input type="email" name="send_link_to" required maxlength="320" autocomplete="off" placeholder="{{.T "Where to send the link"}}" aria-label="{{.T "Where to send the link"}}">
     <button class="secondary">{{.T "Send a set-password link"}}</button>

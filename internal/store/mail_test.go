@@ -101,7 +101,7 @@ func TestCustomerIsolation(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"update":   f.st.UpdateMailbox(ctx, sa, f.berta.ID, MailboxUpdate{QuotaMB: 10}),
-		"password": f.st.SetMailboxPassword(ctx, sa, f.berta.ID, pw+"x"),
+		"password": errOf(f.st.SetMailboxPassword(ctx, sa, f.berta.ID, pw+"x", false)),
 		"2fa":      f.st.ResetMailboxTwoFactor(ctx, sa, f.berta.ID),
 		"delete":   f.st.DeleteMailbox(ctx, sa, f.berta.ID),
 		"domain":   f.st.DeleteDomain(ctx, sa, f.db.ID),
@@ -570,3 +570,6 @@ func TestMaySendAsPlusAndSeveral(t *testing.T) {
 		t.Error("an empty header counts as known")
 	}
 }
+
+// errOf keeps only the error of a call that also returns a count.
+func errOf(_ int, err error) error { return err }

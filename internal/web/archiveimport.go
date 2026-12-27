@@ -197,6 +197,9 @@ func (s *Server) runArchiveImport(ctx context.Context, c *store.Customer, name, 
 			continue
 		}
 		if errors.Is(err, store.ErrNotFound) {
+			// an older Maildir of the same address goes aside first
+			// (helperorder.go, finding N2)
+			s.clearLeftoverMail(ctx, c.ID, dom, local)
 			n := store.NewMailbox{DomainID: d.ID, LocalPart: local, DisplayName: mb.DisplayName, Password: auth.RandomToken(24), QuotaMB: mb.QuotaMB}
 			if box, err = s.store.CreateMailbox(ctx, store.Staff, n); err != nil && mb.QuotaMB > 0 {
 				n.QuotaMB = 0 // the package's default when the old size does not fit
@@ -285,7 +288,9 @@ func (s *Server) runArchiveImport(ctx context.Context, c *store.Customer, name, 
 			return rep, err
 		}
 		rep.Mail = &res
-		s.syncSpam(ctx, c.ID, "")
+		if err := s.syncSpam(ctx, c.ID, ""); err != nil {
+			note("the spam settings were not written to the mail server; save them again")
+		}
 	} else {
 		note("the mail system is not installed: no mail written")
 	}

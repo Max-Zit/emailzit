@@ -1131,28 +1131,36 @@ func (s *Store) UpdateMailbox(ctx context.Context, sc Scope, id string, u Mailbo
 }
 
 // SetMailboxPassword sets the web password of a mailbox and signs it out
-// everywhere (its webmail tokens end too; app passwords stay).
-func (s *Store) SetMailboxPassword(ctx context.Context, sc Scope, id, password string) error {
+// everywhere (its webmail tokens end too). The app passwords stay unless
+// revokeApps is set: mail programs sign in with those only, so taking them
+// away is right after a break-in and wrong after a forgotten password. It
+// reports how many app passwords were taken away (finding N1).
+func (s *Store) SetMailboxPassword(ctx context.Context, sc Scope, id, password string, revokeApps bool) (int, error) {
 	if err := auth.CheckPasswordPolicy(password); err != nil {
-		return err
+		return 0, err
 	}
 	h, err := auth.HashPassword(password)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := s.execScoped(ctx, `UPDATE mailboxes SET web_password_hash=$3 WHERE id=$1 AND ($2 = '' OR customer_id::text = $2)`, id, sc.CustomerID, h); err != nil {
-		return err
+		return 0, err
 	}
-	_, err = s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1`, id)
-	if err == nil {
-		_, err = s.db.Exec(ctx, `DELETE FROM app_passwords WHERE mailbox_id=$1 AND kind='webmail'`, id)
+	if _, err := s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1`, id); err != nil {
+		return 0, err
 	}
-	if err == nil {
-		// A set-password link still in somebody's mailbox must not take the
-		// mailbox over after staff have set a password.
-		err = s.DropPasswordLinks(ctx, id)
+	if _, err := s.db.Exec(ctx, `DELETE FROM app_passwords WHERE mailbox_id=$1 AND kind='webmail'`, id); err != nil {
+		return 0, err
 	}
-	return err
+	// A set-password link still in somebody's mailbox must not take the
+	// mailbox over after staff have set a password.
+	if err := s.DropPasswordLinks(ctx, id); err != nil {
+		return 0, err
+	}
+	if !revokeApps {
+		return 0, nil
+	}
+	return s.DeleteAppPasswords(ctx, id)
 }
 
 // ResetMailboxTwoFactor removes the second factor of a mail user (set up
@@ -1290,6 +1298,26 @@ func (s *Store) AppPasswords(ctx context.Context, mailboxID string) ([]*AppPassw
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// DeleteAppPasswords revokes every app password of a mailbox and reports
+// how many were taken away. A new web password does NOT do this by itself
+// (mail programs sign in with app passwords only, so it would stop the
+// phone of everybody who merely forgot a password): staff and the mail user
+// ask for it, and then they are told what happened (finding N1).
+func (s *Store) DeleteAppPasswords(ctx context.Context, mailboxID string) (int, error) {
+	tag, err := s.db.Exec(ctx, `DELETE FROM app_passwords WHERE mailbox_id=$1 AND kind='app'`, mailboxID)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}
+
+// CountAppPasswords is how many a mailbox has.
+func (s *Store) CountAppPasswords(ctx context.Context, mailboxID string) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM app_passwords WHERE mailbox_id=$1 AND kind='app'`, mailboxID).Scan(&n)
+	return n, err
 }
 
 // DeleteAppPassword revokes an app password of a mailbox.

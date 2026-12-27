@@ -106,9 +106,6 @@ type MailApplier interface {
 	Apply(ctx context.Context, m MailSettings) error
 	// CustomerCreated makes the mail directory of a new customer.
 	CustomerCreated(ctx context.Context, c *store.Customer) error
-	// DomainDeleted and MailboxDeleted remove the mail files.
-	DomainDeleted(ctx context.Context, d *store.Domain) error
-	MailboxDeleted(ctx context.Context, m *store.Mailbox) error
 	// DKIM installs the signing key of a domain.
 	DKIM(ctx context.Context, k *store.DKIMKey) error
 	// DKIMOff stops signing a domain (its record is not in the DNS).
@@ -125,6 +122,16 @@ type MailApplier interface {
 	// Share gives another mailbox of the same customer the rights of a
 	// folder ("" takes them away).
 	Share(ctx context.Context, owner, with, folder, rights string) error
+	// Trash moves the mail of a deleted domain (local empty) or mailbox
+	// away to /var/vmail/.trash. The helper refuses while a row for that
+	// address still exists, so it is always asked AFTER the row is gone -
+	// and before a new mailbox is given the same path, where it moves a
+	// leftover Maildir aside (helperorder.go, finding N2).
+	Trash(ctx context.Context, customerID, domain, local string) error
+	// Ping asks whether the helper is there at all. The deletions use it
+	// before they remove a row, because the mail step after it cannot be
+	// retried by the person once the row is gone.
+	Ping(ctx context.Context) error
 	// Kick cuts the IMAP and POP3 connections a mailbox already holds.
 	// Switching a mailbox off only stops the NEXT sign-in; somebody
 	// already connected keeps reading new mail until this is called.
@@ -419,6 +426,7 @@ func (s *Server) Handler() http.Handler {
 	write("POST /mailboxes/{id}/password-link", s.handleMailboxPasswordLink)
 	write("POST /mailboxes/{id}/reset-2fa", s.fourEyes("mailbox.reset-2fa", s.handleMailboxReset2FA))
 	write("POST /mailboxes/{id}/apppasswords/{pid}/delete", s.handleMailboxAppPasswordDelete)
+	write("POST /mailboxes/{id}/apppasswords/delete-all", s.handleMailboxAppPasswordsDelete)
 	write("POST /mailboxes/{id}/import", s.handleMailboxImport)
 	write("POST /mailboxes/{id}/spam", s.handleMailboxSpam)
 	write("POST /mailboxes/{id}/share", s.handleMailboxShare)

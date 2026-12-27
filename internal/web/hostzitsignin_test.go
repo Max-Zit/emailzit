@@ -483,10 +483,8 @@ func TestSignInWithHostZit(t *testing.T) {
 	// 11. a login with EmailZit's own second factor keeps it: without "otp"
 	// from HostZit, EmailZit's code follows (also for an acting
 	// administrator, who has none); with "otp", the sign-in ends here
-	if err := st.SetPendingTOTP(ctx, logins[0].ID, "JBSWY3DPEHPK3PXP"); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.EnableTOTP(ctx, logins[0].ID, 1, []string{}); err != nil {
+	if _, err := st.AddTOTPFactor(ctx, store.OwnerUser, strconv.FormatInt(logins[0].ID, 10),
+		"Authenticator", "JBSWY3DPEHPK3PXP", 1); err != nil {
 		t.Fatal(err)
 	}
 	for _, acting := range []bool{false, true} {
@@ -520,7 +518,7 @@ func TestSignInWithHostZit(t *testing.T) {
 		t.Fatalf("with otp from HostZit: %s", at)
 	}
 	hz.tamper = nil
-	if err := st.ResetTwoFactor(ctx, logins[0].ID); err != nil {
+	if _, err := st.ResetTwoFactor(ctx, logins[0].ID); err != nil {
 		t.Fatal(err)
 	}
 

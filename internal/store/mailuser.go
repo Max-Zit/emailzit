@@ -309,3 +309,11 @@ func (s *Store) SetMailboxSieve(ctx context.Context, id string, raw []byte) erro
 	_, err := s.db.Exec(ctx, `UPDATE mailboxes SET sieve=$2 WHERE id=$1`, id, string(raw))
 	return err
 }
+
+// SetMailboxRecoveryCodes replaces the recovery codes of a mail user. The
+// codes belong to the account, not to one factor, so they are set when the
+// first factor is made and renewed on the user's own page.
+func (s *Store) SetMailboxRecoveryCodes(ctx context.Context, id string, hashes []string) error {
+	_, err := s.db.Exec(ctx, `UPDATE mailboxes SET recovery_codes=$2 WHERE id=$1`, id, hashes)
+	return err
+}

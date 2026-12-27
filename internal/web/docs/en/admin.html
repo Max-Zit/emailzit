@@ -5,7 +5,17 @@
   <li><b>Operators</b> manage packages, customers, domains and mailboxes.</li>
   <li><b>Viewers</b> only look.</li>
 </ul>
-<p>Every account signs in with a password and an authenticator app. The <b>audit log</b> records every change; each entry is chained to the previous one by a hash, so later edits of the log are detected.</p>
+<p>Every account signs in with a password and a second factor. The <b>audit log</b> records every change; each entry is chained to the previous one by a hash, so later edits of the log are detected.</p>
+<h2>Second factors: several apps and security keys</h2>
+<ul>
+  <li>Under <b>My account → Two-factor sign-in</b> every account keeps a list of its own factors: <b>authenticator apps</b> (up to five, each with a key of its own, so the same account can be set up on several phones) and <b>security keys or passkeys</b> (up to ten: a USB or NFC key, Windows Hello, Touch ID, or a passkey on the phone). The set-up page shows the QR code and the key as text, so it can also be typed in by hand.</li>
+  <li>A lost phone is <b>removed on its own</b>, without touching the other apps: that is the point of the list. Each app has its own replay guard, so a code used on one app does not spend the code of another.</li>
+  <li><b>Adding or removing a factor needs the password and a factor the account already has</b> — a code of one of its apps or a touch of one of its keys. An open browser alone is not enough: whoever took a session over would otherwise add a factor of their own and keep the account. Only the very first factor, right after the password at the first sign-in, is made without that proof, because there is nothing to prove with yet. Renaming changes no access and asks for nothing.</li>
+  <li>The <b>last factor cannot be removed</b>, because a sign-in without one is not possible here. For somebody who lost the phone <i>and</i> the recovery codes, an administrator resets the two-factor sign-in on the user's page (and staff do the same on a mailbox's page): that removes <b>every</b> factor, apps and keys alike, and the account sets a new one up at the next sign-in.</li>
+  <li>Every add and every remove is in the audit log, and the account is told: a mail user gets a message in their own mailbox, a customer's login at the customer's address, and for a staff login the administrators' notice addresses hear about it — a factor added behind somebody's back must not stay quiet.</li>
+  <li>A security key is bound to a host name, so a panel opened over a bare IP address cannot register one; the page says so instead of offering a button that cannot work. Only the key's own make-up is checked, never which make it is: EmailZit asks for no attestation certificate. A key whose signature counter does not grow is refused as possibly cloned.</li>
+  <li>Updating from 0.18 turns the app every account already has into the first entry of its list, so nobody sets anything up again.</li>
+</ul>
 <h2>Mail server settings</h2>
 <ul>
   <li><b>Host name</b>: the full name of the server (e.g. <code>mail.example.com</code>). It must resolve to the server's public address, and that address should resolve back to it (PTR record at your hosting provider); otherwise other servers treat your mail as spam. <b>Check</b> under <b>Host name and PTR records</b> shows, for every address the server sends from (IPv4 and IPv6), whether the host name points at it and its PTR record points back.</li>

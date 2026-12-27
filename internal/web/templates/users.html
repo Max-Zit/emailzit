@@ -27,7 +27,7 @@
     <tbody>{{range .Users}}<tr>
       <td><a href="/users/{{.ID}}">{{.Username}}</a>{{if .DisplayName}} <span class="muted">· {{.DisplayName}}</span>{{end}}{{if .Disabled}} <span class="badge bad">{{$p.T "Disabled"}}</span>{{end}}</td>
       <td>{{$p.RoleName .Role}}</td>
-      <td>{{if .TOTPEnabled}}<span class="badge ok"><i></i>{{$p.T "On"}}</span>{{else}}<span class="badge warn">{{$p.T "At next sign-in"}}</span>{{end}}</td>
+      <td>{{if .Factors}}<span class="badge ok"><i></i>{{$p.T "On"}}</span>{{else}}<span class="badge warn">{{$p.T "At next sign-in"}}</span>{{end}}</td>
       <td class="hide-sm muted">{{$p.Time .LastLoginAt}}</td>
     </tr>{{end}}</tbody>
   </table></div>{{end}}

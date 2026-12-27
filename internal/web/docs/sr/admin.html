@@ -6,6 +6,16 @@
   <li><b>Posmatrači</b> samo gledaju.</li>
 </ul>
 <p>Svaki nalog se prijavljuje lozinkom i aplikacijom za autentifikaciju. <b>Dnevnik revizije</b> beleži svaku promenu; svaki zapis je hešom vezan za prethodni, pa se kasnije izmene dnevnika otkrivaju.</p>
+<h2>Drugi činioci: više aplikacija i sigurnosni ključevi</h2>
+<ul>
+  <li>Pod <b>Moj nalog → Prijava u dva koraka</b> svaki nalog vodi sopstvene činioce: <b>aplikacije za potvrdu</b> (do pet, svaka sa sopstvenim ključem, pa isti nalog može da se namesti na više telefona) i <b>sigurnosne ključeve ili passkey</b> (do deset: USB ili NFC ključ, Windows Hello, Touch ID ili passkey na telefonu). Stranica za nameštanje pokazuje QR kod i ključ kao tekst, da može i da se ukuca.</li>
+  <li>Izgubljen telefon se <b>uklanja sam</b>, bez diranja ostalih aplikacija: spisak i postoji zbog toga. Svaka aplikacija ima sopstvenu zaštitu od ponavljanja, pa kod upotrebljen na jednoj ne troši kod druge.</li>
+  <li><b>Dodavanje i uklanjanje traže lozinku i činilac koji nalog već ima</b> — kod neke od njegovih aplikacija ili dodir nekog od njegovih ključeva. Otvoren pregledač sam nije dovoljan: ko je preuzeo sesiju inače bi dodao sopstveni činilac i zadržao nalog. Samo prvi činilac, odmah posle lozinke pri prvoj prijavi, nastaje bez te potvrde, jer još nema čime da se potvrdi. Preimenovanje ne menja pristup i ne traži ništa.</li>
+  <li><b>Poslednji činilac ne može da se ukloni</b>, jer prijava bez činioca ovde nije moguća. Onome ko je izgubio i telefon <i>i</i> kodove za oporavak administrator poništava prijavu u dva koraka na stranici korisnika (a osoblje isto to na stranici mailboxa): to uklanja <b>sve</b> činioce, i aplikacije i ključeve, a nalog pri sledećoj prijavi namešta novi.</li>
+  <li>Svako dodavanje i svako uklanjanje je u logu revizije, a nalog o tome bude obavešten: korisnik pošte dobija poruku u sopstveni mailbox, kupčeva prijava na adresu kupca, a kod prijave osoblja čuju adrese za obaveštenja administratora — činilac dodat iza nečijih leđa ne sme da prođe tiho.</li>
+  <li>Sigurnosni ključ je vezan za ime domaćina, pa panel otvoren preko gole IP adrese ne može da registruje nijedan; stranica to kaže umesto da nudi dugme koje ne može da radi. Proverava se samo sklop samog ključa, nikad koje je marke: EmailZit ne traži potvrdu proizvođača. Ključ čiji brojač potpisa ne raste odbija se kao moguće kloniran.</li>
+  <li>Pri nadogradnji sa 0.18 aplikacija koju nalog već ima postaje prvi unos njegovog spiska, pa niko ništa ne namešta ponovo.</li>
+</ul>
 <h2>Podešavanja mail servera</h2>
 <ul>
   <li><b>Ime hosta</b>: puno ime servera (npr. <code>mail.example.com</code>). Mora da pokazuje na javnu adresu servera, a ta adresa treba da pokazuje nazad na njega (PTR zapis kod vašeg hosting provajdera); inače drugi serveri vašu poštu smatraju spamom. <b>Provera</b> pod <b>Ime hosta i PTR zapisi</b> prikazuje za svaku adresu sa koje server šalje (IPv4 i IPv6) da li ime hosta pokazuje na nju i da li njen PTR zapis pokazuje nazad.</li>

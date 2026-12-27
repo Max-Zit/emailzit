@@ -42,7 +42,7 @@
       <td class="hide-sm">{{.DisplayName}}</td>
       <td class="hide-sm small">{{.PackageName}}</td>
       <td>{{template "usage" (usage .UsedBytes (i64 .QuotaMB))}}</td>
-      <td class="hide-sm">{{if .TOTPEnabled}}<span class="badge ok"><i></i>{{$.T "On"}}</span>{{else}}<span class="badge warn">{{$.T "At next sign-in"}}</span>{{end}}</td>
+      <td class="hide-sm">{{if .Factors}}<span class="badge ok"><i></i>{{$.T "On"}}</span>{{else}}<span class="badge warn">{{$.T "At next sign-in"}}</span>{{end}}</td>
     </tr>{{end}}</tbody>
   </table></div>
   {{else}}<p class="muted">{{.T "No mailboxes yet."}}</p>{{end}}

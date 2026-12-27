@@ -179,3 +179,66 @@
 </form>{{end}}{{end}}
 {{define "spamlevel"}}{{$p := .P}}{{if eq .Row "strict"}}{{$p.T "Strict (more spam caught, sometimes good mail too)"}}{{else if eq .Row "normal"}}{{$p.T "Normal"}}{{else if eq .Row "relaxed"}}{{$p.T "Relaxed (only clear spam)"}}{{else}}{{$p.T "Never (spam stays in the Inbox, marked)"}}{{end}}{{end}}
 {{define "wmmove"}}{{if gt (len .Data.Folders) 1}}<span class="wm-move"><select name="to" aria-label="{{.T "Move to folder"}}">{{range .Data.Folders}}{{if ne .Name $.Data.Folder}}<option value="{{.Name}}">{{$.T (folderLabel .)}}</option>{{end}}{{end}}</select><button class="ghost sm" name="op" value="move">{{template "icon" "folder"}}{{.T "Move"}}</button></span>{{end}}{{end}}
+{{define "factors"}}{{$p := .P}}{{$base := .Base}}
+<section class="panel" id="factors">
+  <h2>{{template "icon" "shield"}}{{$p.T "Two-factor sign-in"}}</h2>
+  <p class="muted">{{$p.T "Every sign-in needs a code from an authenticator app or a touch of a security key. Several apps can be set up on several phones: each one has a key of its own, so a lost phone is removed without touching the others."}}</p>
+  {{if .List}}
+  <div class="table-wrap"><table>
+    <thead><tr><th>{{$p.T "Name"}}</th><th class="hide-sm">{{$p.T "Kind"}}</th><th class="hide-sm">{{$p.T "Added"}}</th><th>{{$p.T "Last used"}}</th><th></th></tr></thead>
+    <tbody>{{range .List}}<tr>
+      <td>{{if .Key}}{{template "icon" "key"}}{{else}}{{template "icon" "devices"}}{{end}} {{.Name}}</td>
+      <td class="hide-sm muted small">{{if .Key}}{{$p.T "Security key"}}{{else}}{{$p.T "Authenticator app"}}{{end}}</td>
+      <td class="hide-sm muted small">{{$p.Time .CreatedAt}}</td>
+      <td class="small">{{if .LastUsedAt}}{{$p.Ago .LastUsedAt}}{{else}}{{$p.T "never"}}{{end}}</td>
+      <td class="actions">
+        <details class="inline"><summary class="btn ghost sm">{{$p.T "Change"}}</summary>
+          <form method="post" action="{{$base}}/factors/{{.ID}}/rename" class="row mt">
+            <input name="name" required maxlength="60" value="{{.Name}}" aria-label="{{$p.T "Name"}}">
+            <button class="secondary sm">{{$p.T "Rename"}}</button>
+          </form>
+          <form method="post" action="{{$base}}/factors/{{.ID}}/delete" class="stack mt" data-confirm="{{$p.T "Remove this second factor? Sign-ins with it stop working."}}">
+            <label>{{$p.T "Your password"}}<input type="password" name="password" required autocomplete="current-password"></label>
+            <label>{{$p.T "Code from another app"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{$p.T "A code of one of the apps that stay, or a touch of a key that stays."}}</small></label>
+            <input type="hidden" name="assertion" value="">
+            <div><button class="danger sm">{{$p.T "Remove"}}</button>{{if $.KeysOK}} <button type="button" class="ghost sm" data-key-prove>{{template "icon" "key"}}{{$p.T "Use a security key"}}</button>{{end}}</div>
+          </form>
+        </details>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{end}}
+  {{with .Setup}}
+  <div class="panel accent mt">
+    <h3>{{$p.T "Add an authenticator app"}}</h3>
+    <p>{{$p.T "Scan the picture with the app, or type the key into it, and then enter the code it shows."}}</p>
+    {{with .QR}}{{template "qr" .}}{{end}}
+    <p><code class="secret" data-copy-text>{{.Secret}}</code></p>
+    <form method="post" action="{{$base}}/factors/app" class="stack">
+      <label>{{$p.T "Name of this app"}}<input name="name" required maxlength="60" value="{{.Name}}"><small>{{$p.T "For example the phone it is on."}}</small></label>
+      <label>{{$p.T "Code from the new app"}}<input name="new_code" required inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"></label>
+      <label>{{$p.T "Your password"}}<input type="password" name="password" required autocomplete="current-password"></label>
+      <label>{{$p.T "Code from an app you already have"}}<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{$p.T "Adding a second factor needs the password and a factor you already have, so an open browser alone is not enough."}}</small></label>
+      <input type="hidden" name="assertion" value="">
+      <div><button class="primary">{{$p.T "Add the app"}}</button>{{if $.KeysOK}} <button type="button" class="ghost" data-key-prove>{{template "icon" "key"}}{{$p.T "Use a security key"}}</button>{{end}}</div>
+    </form>
+  </div>
+  {{else}}
+  <div class="row mt">
+    {{if lt .Apps .MaxApps}}<form method="post" action="{{$base}}/factors/app/start"><button class="secondary">{{template "icon" "plus"}}{{$p.T "Add an authenticator app"}}</button></form>
+    {{else}}<small class="muted">{{$p.T "The most authenticator apps are set up. Remove one to add another."}}</small>{{end}}
+  </div>
+  {{if .KeysOK}}{{if lt .Keys .MaxKeys}}
+  <details class="mt" id="addkey"><summary class="btn secondary">{{template "icon" "key"}}{{$p.T "Add a security key or passkey"}}</summary>
+    <div class="stack mt" data-key-form="{{$base}}">
+      <label>{{$p.T "Name of this key"}}<input data-key-name required maxlength="60" placeholder="{{$p.T "for example the key on the keyring"}}"></label>
+      <label>{{$p.T "Your password"}}<input type="password" data-key-password required autocomplete="current-password"></label>
+      <label>{{$p.T "Code from an app you already have"}}<input data-key-code inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{$p.T "Leave it empty if this account has no app, and prove it with a key you already have."}}</small></label>
+      <div><button type="button" class="primary" data-key-register>{{template "icon" "key"}}{{$p.T "Touch the key now"}}</button></div>
+      <p class="small" data-key-message role="status"></p>
+    </div>
+  </details>
+  {{end}}{{else}}<p><small class="muted">{{$p.T "A security key needs an address with a host name (https://mail.example.com), not a bare IP address."}}</small></p>{{end}}
+  <p class="muted small mt">{{$p.T "A security key is a USB or NFC key, Windows Hello, Touch ID or a passkey on the phone."}}</p>
+  {{end}}
+</section>{{end}}

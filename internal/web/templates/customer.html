@@ -138,7 +138,7 @@
     <thead><tr><th>{{.T "Username"}}</th><th>{{.T "Two-factor"}}</th><th class="hide-sm">{{.T "Last sign-in"}}</th><th></th></tr></thead>
     <tbody>{{range .Data.Logins}}<tr>
       <td>{{.Username}}{{if .DisplayName}} <span class="muted">· {{.DisplayName}}</span>{{end}}{{if .Disabled}} <span class="badge bad">{{$.T "Disabled"}}</span>{{end}}</td>
-      <td>{{if .TOTPEnabled}}<span class="badge ok"><i></i>{{$.T "On"}}</span>{{else}}<span class="badge warn">{{$.T "At next sign-in"}}</span>{{end}}</td>
+      <td>{{if .Factors}}<span class="badge ok"><i></i>{{$.T "On"}}</span>{{else}}<span class="badge warn">{{$.T "At next sign-in"}}</span>{{end}}</td>
       <td class="hide-sm muted">{{$.Time .LastLoginAt}}</td>
       <td class="actions">{{if $.User.CanWrite}}<form method="post" action="/customers/{{$c.ID}}/logins"><input type="hidden" name="login" value="{{.ID}}"><input type="hidden" name="disabled" value="{{if .Disabled}}0{{else}}1{{end}}"><button class="ghost sm">{{if .Disabled}}{{$.T "Enable"}}{{else}}{{$.T "Disable"}}{{end}}</button></form>{{end}}</td>
     </tr>{{end}}</tbody>

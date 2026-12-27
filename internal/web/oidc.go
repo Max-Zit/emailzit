@@ -219,7 +219,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, r, t, store.MFATimeout)
 	step := "/login/2fa"
-	if !u.TOTPEnabled {
+	if !s.hasFactor(r.Context(), store.OwnerUser, userOwnerID(u)) {
 		step = "/login/enroll"
 	}
 	s.bounce(w, r, step+"?next="+url.QueryEscape(next))

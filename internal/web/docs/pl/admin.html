@@ -6,6 +6,16 @@
   <li><b>Obserwatorzy</b> tylko przeglądają.</li>
 </ul>
 <p>Każde konto loguje się hasłem i aplikacją uwierzytelniającą. <b>Dziennik audytu</b> zapisuje każdą zmianę; każdy wpis jest powiązany z poprzednim przez hash, więc późniejsze modyfikacje dziennika zostają wykryte.</p>
+<h2>Drugie składniki: kilka aplikacji i klucze bezpieczeństwa</h2>
+<ul>
+  <li>W <b>Moje konto → Logowanie dwuskładnikowe</b> każde konto prowadzi listę własnych składników: <b>aplikacje uwierzytelniające</b> (do pięciu, każda z własnym kluczem, żeby to samo konto dało się skonfigurować na kilku telefonach) oraz <b>klucze bezpieczeństwa lub passkey</b> (do dziesięciu: klucz USB lub NFC, Windows Hello, Touch ID albo passkey w telefonie). Strona konfiguracji pokazuje kod QR i klucz jako tekst, żeby dało się go też wpisać ręcznie.</li>
+  <li>Zgubiony telefon <b>usuwa się sam</b>, bez ruszania pozostałych aplikacji: po to właśnie jest ta lista. Każda aplikacja ma własną ochronę przed powtórzeniem, więc kod użyty w jednej nie zużywa kodu innej.</li>
+  <li><b>Dodanie lub usunięcie składnika wymaga hasła ORAZ składnika, który konto już ma</b> — kodu jednej z jego aplikacji albo dotknięcia jednego z jego kluczy. Sama otwarta przeglądarka nie wystarczy: kto przejął sesję, dodałby inaczej własny składnik i zatrzymał konto. Tylko pierwszy składnik, zaraz po haśle przy pierwszym logowaniu, powstaje bez tego potwierdzenia, bo nie ma jeszcze czym go dać. Zmiana nazwy nie zmienia dostępu i nie wymaga niczego.</li>
+  <li><b>Ostatniego składnika nie da się usunąć</b>, bo logowanie bez składnika nie jest tu możliwe. Komuś, kto zgubił telefon <i>i</i> kody odzyskiwania, administrator resetuje logowanie dwuskładnikowe na stronie użytkownika (a personel tak samo na stronie skrzynki): to usuwa <b>wszystkie</b> składniki, zarówno aplikacje, jak i klucze, a konto konfiguruje nowy przy następnym logowaniu.</li>
+  <li>Każde dodanie i każde usunięcie jest w dzienniku audytu, a konto zostaje o tym powiadomione: użytkownik poczty dostaje wiadomość do własnej skrzynki, logowanie klienta na adres klienta, a przy logowaniu personelu dowiadują się adresy powiadomień administratorów — składnik dodany za czyimiś plecami nie może pozostać cichy.</li>
+  <li>Klucz bezpieczeństwa jest związany z nazwą hosta, więc panel otwarty przez sam adres IP nie może żadnego zarejestrować; strona to mówi zamiast oferować przycisk, który nie może działać. Sprawdzana jest tylko budowa klucza, nigdy jakiej jest marki: EmailZit nie żąda żadnego certyfikatu atestacji. Klucz, którego licznik podpisów nie rośnie, jest odrzucany jako możliwie sklonowany.</li>
+  <li>Przy aktualizacji z 0.18 aplikacja, którą każde konto już ma, staje się pierwszą pozycją jego listy, więc nikt niczego nie konfiguruje od nowa.</li>
+</ul>
 <h2>Ustawienia serwera poczty</h2>
 <ul>
   <li><b>Nazwa hosta</b>: pełna nazwa serwera (np. <code>mail.example.com</code>). Musi wskazywać na publiczny adres serwera, a ten adres powinien wskazywać z powrotem na nią (rekord PTR u twojego dostawcy hostingu); w przeciwnym razie inne serwery traktują twoją pocztę jako spam. <b>Test</b> w <b>Nazwa hosta i rekordy PTR</b> pokazuje dla każdego adresu, z którego serwer wysyła (IPv4 i IPv6), czy nazwa hosta na niego wskazuje i czy jego rekord PTR wskazuje z powrotem.</li>

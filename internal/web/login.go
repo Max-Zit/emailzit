@@ -323,7 +323,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	s.setSessionCookie(w, r, tok, store.MFATimeout)
 	next := "/login/2fa"
-	if !u.TOTPEnabled {
+	if !s.hasFactor(r.Context(), store.OwnerUser, userOwnerID(u)) {
 		next = "/login/enroll"
 	}
 	http.Redirect(w, r, next+"?next="+url.QueryEscape(d.Next), http.StatusSeeOther)
@@ -357,7 +357,12 @@ func (s *Server) finishLogin(w http.ResponseWriter, r *http.Request, x *store.Se
 	return true
 }
 
-type twoFAData struct{ Next, Base string }
+type twoFAData struct {
+	Next, Base string
+	// Keys: the account has a security key, so the page offers it next to
+	// the code field (0.19, finding N8)
+	Keys bool
+}
 
 func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 	x, u := s.mfaUser(r)
@@ -365,11 +370,14 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	if !u.TOTPEnabled {
+	if !s.hasFactor(r.Context(), store.OwnerUser, userOwnerID(u)) {
 		http.Redirect(w, r, "/login/enroll", http.StatusSeeOther)
 		return
 	}
 	d := &twoFAData{Next: safeNext(r.FormValue("next"))}
+	if n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorKey); err == nil && n > 0 {
+		d.Keys = true
+	}
 	p := &Page{Title: "Two-factor sign-in", Data: d, Lang: s.lang(r, u)}
 	if r.Method == http.MethodGet {
 		s.render(w, r, http.StatusOK, "login2fa", p)
@@ -383,22 +391,25 @@ func (s *Server) handleLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := strings.TrimSpace(r.FormValue("code"))
+	// The try is counted BEFORE any secret is looked at, so several apps on
+	// one account do not multiply the guesses (login guard, attempt).
+	if !s.guard.attempt(r.Context(), ip, u.Username, "second factor") {
+		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "too many second-factor tries")
+		p.Error = p.T("Too many failed attempts. Try again later.")
+		s.render(w, r, http.StatusTooManyRequests, "login2fa", p)
+		return
+	}
 	ok, how := false, "authenticator code"
 	if len(strings.ReplaceAll(code, " ", "")) == 6 {
-		tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		if step, good := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep); good {
-			ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
+		var f *store.Factor
+		if f, ok = s.checkAppCode(r.Context(), store.OwnerUser, userOwnerID(u), code); ok {
+			how = "code of " + f.Name
 		}
 	} else if code != "" {
 		ok, _ = s.store.UseRecoveryCode(r.Context(), u.ID, code)
 		how = "recovery code"
 	}
 	if !ok {
-		s.guard.fail(r.Context(), ip, u.Username, "second factor")
 		s.auditAs(r, u.Username, "login.failed", "user:"+u.Username, "wrong second-factor code")
 		p.Error = p.T("The code is wrong or was already used.")
 		s.render(w, r, http.StatusUnauthorized, "login2fa", p)
@@ -424,7 +435,10 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	if u.TOTPEnabled {
+	// The same question as in handleLogin2FA, or the two pages would send
+	// each other in a circle: the table is what says whether the account
+	// has a factor, the old column only follows it (store/factors.go).
+	if s.hasFactor(r.Context(), store.OwnerUser, userOwnerID(u)) {
 		http.Redirect(w, r, "/login/2fa", http.StatusSeeOther)
 		return
 	}
@@ -464,11 +478,17 @@ func (s *Server) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plain, hashed := auth.NewRecoveryCodes()
-	if err := s.store.EnableTOTP(r.Context(), u.ID, step, hashed); err != nil {
+	// The first app of the account becomes its first factor row; the old
+	// columns stay in step for a roll-back (store/factors.go).
+	if _, err := s.store.AddTOTPFactor(r.Context(), store.OwnerUser, userOwnerID(u), firstFactorName, tf.Secret, step); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.auditAs(r, u.Username, "2fa.enable", "user:"+u.Username, "authenticator app set up")
+	if err := s.store.SetRecoveryCodes(r.Context(), u.ID, hashed); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.auditAs(r, u.Username, "2fa.enable", "user:"+u.Username, "authenticator app %q set up", firstFactorName)
 	if !s.finishLogin(w, r, x, u, "new authenticator") {
 		return
 	}
@@ -598,16 +618,57 @@ func (g *loginGuard) fail(ctx context.Context, ip, username, reason string) {
 	}
 	g.mu.Unlock()
 	if block {
-		d := func(strikes int) time.Duration {
-			b := time.Duration(cfg.BlockMinutes) * time.Minute
-			for i := 1; i < strikes && b < maxBlock; i++ {
-				b *= 2
-			}
-			return min(b, maxBlock)
-		}
-		_, _ = g.store.BlockIP(ctx, ip, d, reason)
-		_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+ip, "address blocked after failed sign-ins ("+reason+")")
+		g.block(ctx, ip, reason)
 	}
+}
+
+// block writes the block of an address, each repeated block within a day
+// twice as long.
+func (g *loginGuard) block(ctx context.Context, ip, reason string) {
+	cfg := g.settings(ctx)
+	d := func(strikes int) time.Duration {
+		b := time.Duration(cfg.BlockMinutes) * time.Minute
+		for i := 1; i < strikes && b < maxBlock; i++ {
+			b *= 2
+		}
+		return min(b, maxBlock)
+	}
+	_, _ = g.store.BlockIP(ctx, ip, d, reason)
+	_ = g.store.Audit(ctx, "-", ip, "login.blocked", "ip:"+ip, "address blocked after failed sign-ins ("+reason+")")
+}
+
+// attempt counts one try BEFORE the code is compared and reports whether it
+// is still allowed. Checking the limit first and counting afterwards let
+// many requests at once each slip through a limit that none of them had
+// reached yet - and with several authenticator apps per account each of
+// those requests tries every app, so every guess counted several times over
+// (the PassZit routine found this while building the same feature, 0.19).
+// Counting and deciding happen in one go under the lock, so a request that
+// is not allowed never reaches a secret. A try that turns out to be right
+// is forgiven by success().
+func (g *loginGuard) attempt(ctx context.Context, ip, username, reason string) bool {
+	cfg := g.settings(ctx)
+	since := g.now().Add(-time.Duration(cfg.WindowMinutes) * time.Minute)
+	g.mu.Lock()
+	allowed := true
+	if username != "" {
+		k := strings.ToLower(username)
+		g.users[k] = append(prune(g.users[k], since), g.now())
+		allowed = len(g.users[k]) <= 4*cfg.MaxAttempts
+	}
+	var block bool
+	if !isLoopback(ip) {
+		g.ips[ip] = append(prune(g.ips[ip], since), g.now())
+		if len(g.ips[ip]) >= cfg.MaxAttempts {
+			block, allowed = true, false
+			delete(g.ips, ip)
+		}
+	}
+	g.mu.Unlock()
+	if block {
+		g.block(ctx, ip, reason)
+	}
+	return allowed
 }
 
 func (g *loginGuard) success(ip, username string) {

@@ -515,7 +515,7 @@ func (s *Server) handleSigninCallback(w http.ResponseWriter, r *http.Request) {
 	// working in the panel (amr empty) therefore cannot open such a login
 	// this way; the one-click link from HostZit's administration stays
 	// their path.
-	if u.TOTPEnabled && !s.DevNo2FA && !slices.Contains(cl.AMR, "otp") {
+	if s.hasFactor(ctx, store.OwnerUser, userOwnerID(u)) && !s.DevNo2FA && !slices.Contains(cl.AMR, "otp") {
 		t, mx, err := s.store.CreateSession(ctx, u.ID, store.StageMFA, store.MFATimeout, ip, r.UserAgent())
 		if err == nil {
 			err = s.store.SetSessionVia(ctx, mx, via)

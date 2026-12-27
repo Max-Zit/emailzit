@@ -6,6 +6,16 @@
   <li><b>İzleyiciler</b> yalnızca bakar.</li>
 </ul>
 <p>Her hesap bir parola ve bir kimlik doğrulama uygulamasıyla oturum açar. <b>Denetim günlüğü</b> her değişikliği kaydeder; her girdi bir karma (hash) ile bir öncekine zincirlenir, bu nedenle günlüğün sonradan düzenlenmesi fark edilir.</p>
+<h2>İkinci etkenler: birkaç uygulama ve güvenlik anahtarları</h2>
+<ul>
+  <li><b>Hesabım → İki etkenli oturum açma</b> altında her hesap kendi etkenlerinin listesini tutar: <b>kimlik doğrulama uygulamaları</b> (en çok beş, her birinin kendi anahtarıyla, böylece aynı hesap birkaç telefona kurulabilir) ve <b>güvenlik anahtarları ya da geçiş anahtarları</b> (en çok on: USB ya da NFC anahtarı, Windows Hello, Touch ID veya telefondaki bir geçiş anahtarı). Kurulum sayfası QR kodunu ve anahtarı metin olarak gösterir, böylece elle de yazılabilir.</li>
+  <li>Kaybolan telefon, diğer uygulamalara dokunulmadan <b>tek başına kaldırılır</b>: liste tam bunun içindir. Her uygulamanın kendi yineleme koruması vardır, bu yüzden birinde kullanılan kod diğerinin kodunu tüketmez.</li>
+  <li><b>Eklemek ve kaldırmak parolayı VE hesabın hâlihazırda sahip olduğu bir etkeni ister</b> — uygulamalarından birinin kodunu ya da anahtarlarından birine dokunuşu. Açık bir tarayıcı tek başına yetmez: bir oturumu ele geçiren, yoksa kendi etkenini ekler ve hesabı elinde tutardı. Yalnızca ilk oturum açmada paroladan hemen sonra gelen en ilk etken bu kanıt olmadan oluşur, çünkü daha kanıtlayacak bir şey yoktur. Yeniden adlandırmak hiçbir erişimi değiştirmez ve hiçbir şey istemez.</li>
+  <li><b>Son etken kaldırılamaz</b>, çünkü burada etkensiz oturum açmak olanaklı değildir. Telefonunu <i>ve</i> kurtarma kodlarını yitiren biri için bir yönetici, kullanıcının sayfasında iki etkenli oturum açmayı sıfırlar (personel de bir posta kutusunun sayfasında aynısını yapar): bu, uygulama olsun anahtar olsun <b>bütün</b> etkenleri kaldırır ve hesap bir sonraki oturum açmada yenisini kurar.</li>
+  <li>Her ekleme ve her kaldırma denetim kaydındadır ve hesaba bildirilir: bir posta kullanıcısı kendi posta kutusuna ileti alır, bir müşteri oturumu müşterinin adresine, personel oturumunda ise yöneticilerin bildirim adresleri duyar — birinin arkasından eklenen bir etken sessiz kalmamalıdır.</li>
+  <li>Güvenlik anahtarı bir ana makine adına bağlıdır; bu yüzden çıplak bir IP adresiyle açılmış bir panel anahtar kaydedemez ve sayfa, çalışamayacak bir düğme sunmak yerine bunu söyler. Yalnızca anahtarın yapısı denetlenir, hangi marka olduğu asla: EmailZit hiçbir doğrulama sertifikası istemez. İmza sayacı büyümeyen bir anahtar, kopyalanmış olabileceği için geri çevrilir.</li>
+  <li>0.18 sürümünden güncellemede her hesabın zaten sahip olduğu uygulama listesinin ilk kaydı olur, böylece kimse yeniden bir şey kurmaz.</li>
+</ul>
 <h2>Posta sunucusu ayarları</h2>
 <ul>
   <li><b>Ana bilgisayar adı</b>: sunucunun tam adı (örn. <code>mail.example.com</code>). Sunucunun genel adresine çözümlenmeli ve bu adres de geri ona çözümlenmelidir (barındırma sağlayıcınızdaki PTR kaydı); aksi halde diğer sunucular postanızı spam olarak değerlendirir. <b>Ana bilgisayar adı ve PTR kayıtları</b> altındaki <b>Kontrol</b>, sunucunun gönderim yaptığı her adres (IPv4 ve IPv6) için ana bilgisayar adının o adresi gösterip göstermediğini ve PTR kaydının geri ana bilgisayar adını gösterip göstermediğini gösterir.</li>

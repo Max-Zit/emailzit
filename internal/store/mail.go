@@ -813,20 +813,24 @@ func (s *Store) checkDestinations(ctx context.Context, customerID string, list [
 
 // Mailbox is one mail account.
 type Mailbox struct {
-	ID           string
-	DomainID     string
-	CustomerID   string
-	PackageID    int64 // the mailbox's plan (Mail 10, Mail 100 …)
-	PackageName  string
-	LocalPart    string
-	Address      string
-	DisplayName  string
-	QuotaMB      int
-	Disabled     bool
-	SendBlocked  bool
-	SendPerHour  *int
-	SendPerDay   *int
+	ID          string
+	DomainID    string
+	CustomerID  string
+	PackageID   int64 // the mailbox's plan (Mail 10, Mail 100 …)
+	PackageName string
+	LocalPart   string
+	Address     string
+	DisplayName string
+	QuotaMB     int
+	Disabled    bool
+	SendBlocked bool
+	SendPerHour *int
+	SendPerDay  *int
+	// TOTPEnabled is the old column (the mailbox has an authenticator
+	// APP); Factors counts every second factor, apps and security keys
+	// (store/factors.go, 0.19)
 	TOTPEnabled  bool
+	Factors      int
 	HasWebPass   bool
 	Lang         string
 	UsedBytes    int64
@@ -853,14 +857,15 @@ const mailboxCols = `m.id, m.domain_id, m.customer_id, m.package_id,
 	(SELECT name FROM packages mp WHERE mp.id=m.package_id),
 	m.local_part, m.address, m.display_name, m.quota_mb, m.disabled, m.send_blocked,
 	m.send_per_hour, m.send_per_day, m.totp_enabled, m.web_password_hash <> '', m.lang, m.used_bytes, m.used_at, m.created_at, m.last_login_at,
-	(SELECT count(*) FROM app_passwords p WHERE p.mailbox_id=m.id AND p.kind='app'), m.staff_opened_at, m.staff_opened_by`
+	(SELECT count(*) FROM app_passwords p WHERE p.mailbox_id=m.id AND p.kind='app'), m.staff_opened_at, m.staff_opened_by,
+	(SELECT count(*) FROM auth_factors f WHERE f.owner_kind='mailbox' AND f.owner_id=m.id::text)`
 
 func scanMailbox(row pgx.Row) (*Mailbox, error) {
 	m := &Mailbox{}
 	err := row.Scan(&m.ID, &m.DomainID, &m.CustomerID, &m.PackageID, &m.PackageName,
 		&m.LocalPart, &m.Address, &m.DisplayName, &m.QuotaMB, &m.Disabled, &m.SendBlocked,
 		&m.SendPerHour, &m.SendPerDay, &m.TOTPEnabled, &m.HasWebPass, &m.Lang, &m.UsedBytes, &m.UsedAt, &m.CreatedAt, &m.LastLoginAt, &m.AppPasswords,
-		&m.StaffOpenedAt, &m.StaffOpenedBy)
+		&m.StaffOpenedAt, &m.StaffOpenedBy, &m.Factors)
 	return m, err
 }
 
@@ -1163,15 +1168,22 @@ func (s *Store) SetMailboxPassword(ctx context.Context, sc Scope, id, password s
 	return s.DeleteAppPasswords(ctx, id)
 }
 
-// ResetMailboxTwoFactor removes the second factor of a mail user (set up
-// again at the next sign-in).
-func (s *Store) ResetMailboxTwoFactor(ctx context.Context, sc Scope, id string) error {
+// ResetMailboxTwoFactor removes EVERY second factor of a mail user, the
+// apps and the security keys of the table as well as the old columns, and
+// reports how many went (set up again at the next sign-in).
+func (s *Store) ResetMailboxTwoFactor(ctx context.Context, sc Scope, id string) (int, error) {
+	// The scope is checked first, THEN the factors go: a customer may only
+	// reset a mailbox of their own.
 	if err := s.execScoped(ctx, `UPDATE mailboxes SET totp_secret='', totp_enabled=false, totp_last_step=0, recovery_codes='{}'
 		WHERE id=$1 AND ($2 = '' OR customer_id::text = $2)`, id, sc.CustomerID); err != nil {
-		return err
+		return 0, err
 	}
-	_, err := s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1`, id)
-	return err
+	n, err := s.ResetFactors(ctx, OwnerMailbox, id)
+	if err != nil {
+		return 0, err
+	}
+	_, err = s.db.Exec(ctx, `DELETE FROM mail_sessions WHERE mailbox_id=$1`, id)
+	return n, err
 }
 
 // DeleteMailbox removes a mailbox (the files are removed by the helper) and

@@ -111,6 +111,8 @@ func (s *Server) mailUserRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /mail/login", s.handleMailLogin)
 	mux.HandleFunc("GET /mail/login/2fa", s.handleMailLogin2FA)
 	mux.HandleFunc("POST /mail/login/2fa", s.handleMailLogin2FA)
+	mux.HandleFunc("POST /mail/login/2fa/key/start", s.handleLoginKeyStart)
+	mux.HandleFunc("POST /mail/login/2fa/key", s.handleLoginKey)
 	mux.HandleFunc("GET /mail/login/enroll", s.handleMailEnroll)
 	mux.HandleFunc("POST /mail/login/enroll", s.handleMailEnroll)
 	mux.HandleFunc("POST /mail/logout", s.handleMailLogout)
@@ -125,6 +127,14 @@ func (s *Server) mailUserRoutes(mux *http.ServeMux) {
 	m("POST /mail/apppasswords", s.handleMailAppPasswordCreate)
 	m("POST /mail/apppasswords/{id}/delete", s.handleMailAppPasswordDelete)
 	m("POST /mail/apppasswords/delete-all", s.handleMailAppPasswordsDelete)
+	// the second factors of the mailbox (0.19, finding N8)
+	m("POST /mail/factors/app/start", s.handleFactorAppStart)
+	m("POST /mail/factors/app", s.handleFactorAppAdd)
+	m("POST /mail/factors/key/start", s.handleFactorKeyStart)
+	m("POST /mail/factors/key/prove-start", s.handleFactorKeyProveStart)
+	m("POST /mail/factors/key", s.handleFactorKeyAdd)
+	m("POST /mail/factors/{fid}/rename", s.handleFactorRename)
+	m("POST /mail/factors/{fid}/delete", s.handleFactorDelete)
 	s.webmailRoutes(m)
 	m("GET /mail/mobileconfig", s.handleMobileconfig)
 	m("GET /mail/filters", s.handleFilters)
@@ -181,7 +191,7 @@ func (s *Server) handleMailLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	stage := store.StageMFA
 	next := "/mail/login/2fa"
-	if !m.TOTPEnabled {
+	if !s.hasFactor(r.Context(), store.OwnerMailbox, m.ID) {
 		stage, next = store.StageEnroll, "/mail/login/enroll"
 	}
 	tok, _, err := s.store.CreateMailSession(r.Context(), m.ID, stage, store.MFATimeout, ip, r.UserAgent())
@@ -241,6 +251,9 @@ func (s *Server) handleMailLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := &twoFAData{Next: safeMailNext(r.FormValue("next")), Base: "/mail"}
+	if n, err := s.store.CountFactors(r.Context(), store.OwnerMailbox, m.ID, store.FactorKey); err == nil && n > 0 {
+		d.Keys = true
+	}
 	p := &Page{Title: "Two-factor sign-in", Data: d, Lang: s.mailLang(r, m)}
 	if r.Method == http.MethodGet {
 		s.render(w, r, http.StatusOK, "login2fa", p)
@@ -255,22 +268,25 @@ func (s *Server) handleMailLogin2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	code := strings.TrimSpace(r.FormValue("code"))
+	// Counted before any secret is read, so several apps on one mailbox do
+	// not multiply the guesses (login guard, attempt).
+	if !s.guard.attempt(r.Context(), ip, key, "second factor") {
+		s.auditAs(r, m.Address, "mail.login.failed", "mailbox:"+m.Address, "too many second-factor tries")
+		p.Error = p.T("Too many failed attempts. Try again later.")
+		s.render(w, r, http.StatusTooManyRequests, "login2fa", p)
+		return
+	}
 	ok, how := false, "authenticator code"
 	if len(strings.ReplaceAll(code, " ", "")) == 6 {
-		tf, err := s.store.MailboxTwoFactor(r.Context(), m.ID)
-		if err != nil {
-			s.serverError(w, r, err)
-			return
-		}
-		if step, good := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep); good {
-			ok, _ = s.store.UseMailboxTOTPStep(r.Context(), m.ID, step)
+		var fac *store.Factor
+		if fac, ok = s.checkAppCode(r.Context(), store.OwnerMailbox, m.ID, code); ok {
+			how = "code of " + fac.Name
 		}
 	} else if code != "" {
 		ok, _ = s.store.UseMailboxRecoveryCode(r.Context(), m.ID, code)
 		how = "recovery code"
 	}
 	if !ok {
-		s.guard.fail(r.Context(), ip, key, "second factor")
 		s.auditAs(r, m.Address, "mail.login.failed", "mailbox:"+m.Address, "wrong second-factor code")
 		p.Error = p.T("The code is wrong or was already used.")
 		s.render(w, r, http.StatusUnauthorized, "login2fa", p)
@@ -324,11 +340,15 @@ func (s *Server) handleMailEnroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plain, hashed := auth.NewRecoveryCodes()
-	if err := s.store.EnableMailboxTOTP(r.Context(), m.ID, step, hashed); err != nil {
+	if _, err := s.store.AddTOTPFactor(r.Context(), store.OwnerMailbox, m.ID, firstFactorName, tf.Secret, step); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.auditAs(r, m.Address, "mail.2fa.enable", "mailbox:"+m.Address, "authenticator app set up")
+	if err := s.store.SetMailboxRecoveryCodes(r.Context(), m.ID, hashed); err != nil {
+		s.serverError(w, r, err)
+		return
+	}
+	s.auditAs(r, m.Address, "mail.2fa.enable", "mailbox:"+m.Address, "authenticator app %q set up", firstFactorName)
 	if !s.finishMailLogin(w, r, x, m, "new authenticator") {
 		return
 	}
@@ -376,6 +396,13 @@ type mailHomeData struct {
 	NewPassword  string // shown once
 	NewName      string
 	Mail         MailSettings
+	// the second factors of the mailbox, and the app being added right now
+	// (0.19, finding N8)
+	Factors []factorView
+	Setup   *factorSetupData
+	KeysOK  bool
+	Apps    int
+	Keys    int
 }
 
 func (s *Server) mailPage(r *http.Request, title string, d any) *Page {
@@ -395,6 +422,7 @@ func (s *Server) showMailHome(w http.ResponseWriter, r *http.Request, status int
 		s.serverError(w, r, err)
 		return
 	}
+	d.Factors, d.Apps, d.Keys, d.KeysOK = s.fillFactors(r, s.ownerOf(r))
 	p := s.mailPage(r, "My mailbox", d)
 	if errMsg != "" {
 		p.Error = translate(p.Lang, errMsg)

@@ -8,7 +8,7 @@
   <div class="tile"><span class="tile-label">{{template "icon" "package"}}{{.T "Plan"}}</span><b>{{$m.PackageName}}</b><small>{{.T "at most %s" (mb (i64 .Data.Package.MaxMailboxMB))}}</small></div>
   <div class="tile"><span class="tile-label">{{template "icon" "key"}}{{.T "App passwords"}}</span><b>{{$m.AppPasswords}}</b></div>
   <div class="tile"><span class="tile-label">{{template "icon" "upload"}}{{.T "Sent in the last hour"}}</span><b>{{.Data.Sent.Hour}}</b><small>{{.T "%d today" .Data.Sent.Day}}{{if .Data.Sent.RefusedHour}} · <span class="warn">{{.T "%d refused by the limit" .Data.Sent.RefusedHour}}</span>{{end}}</small></div>
-  <div class="tile"><span class="tile-label">{{template "icon" "lock"}}{{.T "Two-factor"}}</span><b>{{if $m.TOTPEnabled}}{{.T "On"}}{{else}}{{.T "Not yet"}}{{end}}</b><small>{{.T "Last sign-in"}}: {{.Time $m.LastLoginAt}}</small></div>
+  <div class="tile"><span class="tile-label">{{template "icon" "lock"}}{{.T "Two-factor"}}</span><b>{{if $m.Factors}}{{.T "On"}} ({{$m.Factors}}){{else}}{{.T "Not yet"}}{{end}}</b><small>{{.T "Last sign-in"}}: {{.Time $m.LastLoginAt}}</small></div>
 </div>
 <section class="panel">
   <h2>{{template "icon" "mail"}}{{.T "Mailbox"}}</h2>
@@ -69,7 +69,7 @@
     <button class="secondary">{{.T "Send a set-password link"}}</button>
     <small class="muted">{{.T "The person sets the password themselves: the link works once, runs out in 72 hours and replaces any link sent before. Nobody has to tell a password to anybody."}}</small>
   </form>
-  {{if $m.TOTPEnabled}}<form method="post" action="/mailboxes/{{$m.ID}}/reset-2fa" class="mt" data-confirm="{{.T "Reset two-factor sign-in of this mailbox?"}}"><button class="danger">{{.T "Reset two-factor sign-in"}}</button> <small class="muted">{{.T "For a user who lost the phone and the recovery codes."}}</small></form>{{end}}
+  {{if $m.Factors}}<form method="post" action="/mailboxes/{{$m.ID}}/reset-2fa" class="mt" data-confirm="{{.T "Reset two-factor sign-in of this mailbox?"}}"><button class="danger">{{.T "Reset two-factor sign-in"}}</button> <small class="muted">{{.T "For a user who lost the phone and the recovery codes."}}</small></form>{{end}}
   {{end}}
 </section>
 {{if .User.CanWrite}}{{template "spamform" .}}{{end}}

@@ -102,7 +102,7 @@ func TestCustomerIsolation(t *testing.T) {
 	for name, err := range map[string]error{
 		"update":   f.st.UpdateMailbox(ctx, sa, f.berta.ID, MailboxUpdate{QuotaMB: 10}),
 		"password": errOf(f.st.SetMailboxPassword(ctx, sa, f.berta.ID, pw+"x", false)),
-		"2fa":      f.st.ResetMailboxTwoFactor(ctx, sa, f.berta.ID),
+		"2fa":      errOf(f.st.ResetMailboxTwoFactor(ctx, sa, f.berta.ID)),
 		"delete":   f.st.DeleteMailbox(ctx, sa, f.berta.ID),
 		"domain":   f.st.DeleteDomain(ctx, sa, f.db.ID),
 		"verify":   f.st.SetDomainVerified(ctx, sa, f.db.ID, false),

@@ -30,7 +30,7 @@ func uiTexts(t *testing.T) map[string]bool {
 		}
 	}
 	// Go: messages passed to translate/T/redirect/show*/fail and errors.
-	goMsg := regexp.MustCompile(`(?:translate\([^,\n]+, |uiErrf?\(|\.T\(|fail\(|redirect\(w, r, [^\n]*?, |redirectErr\(w, r, [^,\n]+, |bounceErr\(w, r, [^,\n]+, |show\w+\(w, r, http\.Status\w+, [^"\n]*?|errors\.New\(|label\()"((?:[^"\\]|\\.)+)"`)
+	goMsg := regexp.MustCompile(`(?:translate\([^,\n]+, |uiErrf?\(|\.T\(|fail\(|redirect\(w, r, [^\n]*?, |redirectErr\(w, r, [^,\n]+, |bounceErr\(w, r, [^,\n]+, |show\w+\(w, r, http\.Status\w+, [^"\n]*?|factorError\(w, r, o, http\.Status\w+, |errors\.New\(|label\()"((?:[^"\\]|\\.)+)"`)
 	for _, dir := range []string{".", "../store", "../webmail", "../sieve"} {
 		gofiles, _ := filepath.Glob(filepath.Join(dir, "*.go"))
 		for _, f := range gofiles {
@@ -51,6 +51,8 @@ func uiTexts(t *testing.T) map[string]bool {
 	out["Not found."] = true
 	out["The mail server refused the message: %s"] = true
 	out[savedNotApplied] = true
+	out[errFactorProof] = true
+	out["The code of the new app is wrong. Check that the time of the phone is correct and try again."] = true
 	out[errNoZone.Error()] = true
 	out[oldHostZitNote] = true
 	out[unreachableNote] = true

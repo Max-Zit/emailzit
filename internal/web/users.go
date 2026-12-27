@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"strings"
+
 	"github.com/max-zit/emailzit/internal/auth"
 	"github.com/max-zit/emailzit/internal/store"
 )
@@ -132,11 +134,14 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 		s.showUser(w, r, http.StatusBadRequest, u, "You cannot reset your own two-factor sign-in; ask another administrator.")
 		return
 	}
-	if err := s.store.ResetTwoFactor(r.Context(), u.ID); err != nil {
+	// Apps and keys alike; the store does both halves, so no caller can do
+	// half a reset (0.19, finding N8).
+	n, err := s.store.ResetTwoFactor(r.Context(), u.ID)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "2fa.reset", "user:"+u.Username, "two-factor sign-in reset by an administrator")
+	s.audit(r, "2fa.reset", "user:"+u.Username, "two-factor sign-in reset by an administrator (%d factor(s) removed)", n)
 	s.redirect(w, r, "/users/"+strconv.FormatInt(u.ID, 10), "Two-factor sign-in reset. The user sets it up again at the next sign-in.")
 }
 
@@ -144,8 +149,15 @@ func (s *Server) handleUserReset2FA(w http.ResponseWriter, r *http.Request) {
 
 type accountData struct {
 	Sessions []store.Session
-	Current  string
-	Codes    []string
+	// Factors: the second factors of the account, and Setup the app that
+	// is being added right now (0.19, finding N8)
+	Factors []factorView
+	Setup   *factorSetupData
+	KeysOK  bool // false on a bare IP address: no security key can be bound to it
+	Apps    int
+	Keys    int
+	Current string
+	Codes   []string
 	// First: a one-click customer who never chose a password (no current password asked)
 	First bool
 	// Acting: a HostZit administrator working in the customer's panel; the
@@ -170,6 +182,7 @@ func (s *Server) showAccount(w http.ResponseWriter, r *http.Request, status int,
 	}
 	d.Sessions, d.Current = list, sessionFrom(r).Hash
 	d.Acting = acting(r)
+	d.Factors, d.Apps, d.Keys, d.KeysOK = s.fillFactors(r, s.ownerOf(r))
 	d.First = u.MustChangePassword && oneClick(r) && !d.Acting
 	p := &Page{Title: "My account", Nav: "account", Data: d}
 	if errMsg != "" {
@@ -226,17 +239,14 @@ func (s *Server) handleAccountRecovery(w http.ResponseWriter, r *http.Request) {
 		s.showAccount(w, r, http.StatusForbidden, &accountData{}, actingRefused)
 		return
 	}
-	tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
-	if err != nil {
-		s.serverError(w, r, err)
+	// The code of ANY of the account's apps, counted before it is compared
+	// (0.19, finding N8: the old code only knew one secret, so a second
+	// app could not make new recovery codes).
+	if !s.guard.attempt(r.Context(), clientIP(r), u.Username, "recovery codes") {
+		s.showAccount(w, r, http.StatusTooManyRequests, &accountData{}, "Too many failed attempts. Try again later.")
 		return
 	}
-	step, ok := auth.TOTPVerify(tf.Secret, r.FormValue("code"), s.now(), tf.LastStep)
-	if ok {
-		ok, _ = s.store.UseTOTPStep(r.Context(), u.ID, step)
-	}
-	if !ok {
-		s.guard.fail(r.Context(), clientIP(r), u.Username, "recovery codes")
+	if _, ok := s.checkAppCode(r.Context(), store.OwnerUser, userOwnerID(u), strings.TrimSpace(r.FormValue("code"))); !ok {
 		s.showAccount(w, r, http.StatusBadRequest, &accountData{}, "The code is wrong or was already used.")
 		return
 	}

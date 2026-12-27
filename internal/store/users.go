@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,12 +24,17 @@ func ValidRole(r string) bool { return r == RoleAdmin || r == RoleOperator || r 
 
 // User is a console account.
 type User struct {
-	ID                 int64
-	Username           string
-	CustomerID         string // set for customer logins only
-	DisplayName        string
-	Role               string
+	ID          int64
+	Username    string
+	CustomerID  string // set for customer logins only
+	DisplayName string
+	Role        string
+	// TOTPEnabled is the old column: the account has at least one
+	// authenticator APP. Factors is how many second factors it has in all,
+	// apps and security keys together, and that is what pages show and what
+	// the sign-in asks (store/factors.go, 0.19).
 	TOTPEnabled        bool
+	Factors            int
 	MustChangePassword bool
 	Disabled           bool
 	Lang               string
@@ -57,12 +63,13 @@ func ValidUsername(u string) error {
 	return nil
 }
 
-const userCols = `id, username, COALESCE(customer_id::text, ''), display_name, role, totp_enabled, must_change_password, disabled, lang, created_at, last_login_at`
+const userCols = `id, username, COALESCE(customer_id::text, ''), display_name, role, totp_enabled, must_change_password, disabled, lang, created_at, last_login_at,
+	(SELECT count(*) FROM auth_factors f WHERE f.owner_kind='user' AND f.owner_id=users.id::text)`
 
 func scanUser(row interface{ Scan(...any) error }) (*User, error) {
 	u := &User{}
 	err := row.Scan(&u.ID, &u.Username, &u.CustomerID, &u.DisplayName, &u.Role, &u.TOTPEnabled, &u.MustChangePassword,
-		&u.Disabled, &u.Lang, &u.CreatedAt, &u.LastLoginAt)
+		&u.Disabled, &u.Lang, &u.CreatedAt, &u.LastLoginAt, &u.Factors)
 	return u, err
 }
 
@@ -304,18 +311,26 @@ func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, hashes []str
 	return err
 }
 
-// ResetTwoFactor removes the second factor (an administrator does this for
-// a user who lost the phone); the user sets it up again at the next sign-in.
-func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) error {
+// ResetTwoFactor removes EVERY second factor of a user - the apps and the
+// security keys of the table as well as the old columns (an administrator
+// does this for somebody who lost the phone); the user sets a new one up at
+// the next sign-in. It reports how many factors went. Removing only the old
+// columns would leave the account's real factors in place, so the two
+// always go together and they go together here, not in the caller.
+func (s *Store) ResetTwoFactor(ctx context.Context, userID int64) (int, error) {
+	n, err := s.ResetFactors(ctx, OwnerUser, strconv.FormatInt(userID, 10))
+	if err != nil {
+		return 0, err
+	}
 	tag, err := s.db.Exec(ctx, `UPDATE users SET totp_enabled=false, totp_secret='', totp_last_step=0, recovery_codes='{}' WHERE id=$1`, userID)
 	if err != nil {
-		return err
+		return n, err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return n, ErrNotFound
 	}
 	_, err = s.db.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1`, userID)
-	return err
+	return n, err
 }
 
 // CustomerUsers lists the panel logins of one customer.

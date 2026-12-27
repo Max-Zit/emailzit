@@ -233,7 +233,12 @@ func (s *Server) connectPageData(r *http.Request, req *store.ConnectRequest, cli
 		d.TwoAdmins = n >= 2
 	}
 	if u := userFrom(r); u != nil {
-		d.Code2FA = u.TOTPEnabled
+		// An account with an authenticator app confirms with a code; one
+		// that has only a security key cannot type a code on this page, so
+		// it confirms with its password (0.19, finding N8).
+		if n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP); err == nil {
+			d.Code2FA = n > 0
+		}
 	}
 	d.SelfSSO = d.Known == "" && s.connectSelfSSO(r, req.Origin)
 	return d
@@ -341,7 +346,7 @@ func (s *Server) handleConnectDecide(w http.ResponseWriter, r *http.Request) {
 	// proves again that it is them: the second-factor code, or the
 	// password for an account that has no second factor.
 	if !s.connectConfirmed(r, u) {
-		back(http.StatusUnauthorized, ifStr(u.TOTPEnabled, "The code is wrong or was already used.", "The password is wrong."))
+		back(http.StatusUnauthorized, ifStr(s.connectWantsCode(r, u), "The code is wrong or was already used.", "The password is wrong."))
 		return
 	}
 	// "Carry out actions" has its own tick the administrator may clear.
@@ -372,20 +377,14 @@ func (s *Server) connectConfirmed(r *http.Request, u *store.User) bool {
 		s.guard.fail(r.Context(), ip, u.Username, "connect approval")
 		return false
 	}
-	if u.TOTPEnabled {
+	if n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP); err == nil && n > 0 {
 		code := strings.ReplaceAll(strings.TrimSpace(r.FormValue("code")), " ", "")
 		if len(code) != 6 {
 			return fail()
 		}
-		tf, err := s.store.GetTwoFactor(r.Context(), u.ID)
-		if err != nil {
-			return fail()
-		}
-		step, good := auth.TOTPVerify(tf.Secret, code, s.now(), tf.LastStep)
-		if !good {
-			return fail()
-		}
-		if used, err := s.store.UseTOTPStep(r.Context(), u.ID, step); err != nil || !used {
+		// Any of the account's apps, each with its own replay guard
+		// (0.19, finding N8).
+		if _, ok := s.checkAppCode(r.Context(), store.OwnerUser, userOwnerID(u), code); !ok {
 			return fail()
 		}
 		return true
@@ -629,4 +628,11 @@ func (s *Server) handleConnectEnd(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "connect.end", "connect:"+c.Origin, "the connection with %s was ended", c.Origin)
 	s.redirect(w, r, "/settings/connections", "The connection was ended.")
+}
+
+// connectWantsCode reports whether the Allow page asked this account for a
+// code (it has an authenticator app) rather than for its password.
+func (s *Server) connectWantsCode(r *http.Request, u *store.User) bool {
+	n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP)
+	return err == nil && n > 0
 }

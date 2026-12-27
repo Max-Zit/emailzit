@@ -23,6 +23,7 @@
 {{end}}
 {{if not .User.MustChangePassword}}
 {{if not .Data.Acting}}
+{{template "factors" (factorsBlock . "/account" .Data.Factors .Data.Setup .Data.KeysOK .Data.Apps .Data.Keys)}}
 <section class="panel">
   <h2>{{.T "Recovery codes"}}</h2>
   <p class="muted">{{.T "Make new recovery codes if you used most of them or think someone saw them. Enter a code from your authenticator app to confirm."}}</p>

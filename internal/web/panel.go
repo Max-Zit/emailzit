@@ -1056,11 +1056,13 @@ func (s *Server) handleMailboxReset2FA(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		return
 	}
-	if err := s.store.ResetMailboxTwoFactor(r.Context(), scopeOf(r), m.ID); err != nil {
+	// Apps and keys alike; the store does both halves (0.19, finding N8).
+	n, err := s.store.ResetMailboxTwoFactor(r.Context(), scopeOf(r), m.ID)
+	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
-	s.audit(r, "mailbox.reset-2fa", "mailbox:"+m.Address, "two-factor sign-in reset")
+	s.audit(r, "mailbox.reset-2fa", "mailbox:"+m.Address, "two-factor sign-in reset (%d factor(s) removed)", n)
 	s.redirect(w, r, "/mailboxes/"+m.ID, "Two-factor sign-in reset. The mail user sets it up again at the next sign-in.")
 }
 

@@ -224,3 +224,150 @@ document.addEventListener("click", function (ev) {
   }
   if (ev.target.closest && ev.target.closest("[data-closewin]")) window.close();
 });
+
+// Security keys and passkeys (WebAuthn). The browser does the talking to
+// the key; this only carries challenge and answer between it and the
+// server. Three places use it: adding a key on one's own page, proving a
+// change of the second factors with a key one already has, and signing in
+// with a key instead of a code.
+(function () {
+  "use strict";
+  if (!window.PublicKeyCredential) return;
+
+  function b64urlToBytes(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var raw = atob(s), out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function bytesToB64url(buf) {
+    var b = new Uint8Array(buf), s = "";
+    for (var i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+  function post(url, body) {
+    return fetch(url, {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: body === undefined ? "{}" : JSON.stringify(body)
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        if (!res.ok) throw new Error((data && (data.message || data.error)) || ("HTTP " + res.status));
+        return data;
+      });
+    });
+  }
+  function say(box, text, bad) {
+    if (!box) return;
+    box.textContent = text;
+    box.className = "small " + (bad ? "err" : "muted");
+  }
+
+  // Register a new key on one's own page.
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest && ev.target.closest("[data-key-register]");
+    if (!btn) return;
+    var box = btn.closest("[data-key-form]");
+    var base = box.getAttribute("data-key-form");
+    var msg = box.querySelector("[data-key-message]");
+    var name = box.querySelector("[data-key-name]").value.trim();
+    var password = box.querySelector("[data-key-password]").value;
+    var code = (box.querySelector("[data-key-code]") || {}).value || "";
+    if (!name || !password) { say(msg, box.getAttribute("data-key-need") || "Name and password are needed.", true); return; }
+    btn.disabled = true;
+    say(msg, box.getAttribute("data-key-wait") || "Touch the key now …");
+    post(base + "/factors/key/start").then(function (o) {
+      return navigator.credentials.create({
+        publicKey: {
+          challenge: b64urlToBytes(o.challenge),
+          rp: { id: o.rp_id, name: "EmailZit" },
+          user: { id: b64urlToBytes(o.user_id), name: o.user_name, displayName: o.user_name },
+          pubKeyCredParams: (o.algorithms || []).map(function (a) { return { type: "public-key", alg: a }; }),
+          excludeCredentials: (o.exclude || []).map(function (id) { return { type: "public-key", id: b64urlToBytes(id) }; }),
+          authenticatorSelection: { userVerification: "preferred", residentKey: "preferred" },
+          timeout: 120000, attestation: "none"
+        }
+      });
+    }).then(function (cred) {
+      return post(base + "/factors/key", {
+        name: name, password: password, code: code,
+        registration: {
+          id: bytesToB64url(cred.rawId),
+          client_data: bytesToB64url(cred.response.clientDataJSON),
+          attestation: bytesToB64url(cred.response.attestationObject)
+        }
+      });
+    }).then(function () {
+      window.location.reload();
+    }).catch(function (err) {
+      btn.disabled = false;
+      say(msg, String(err && err.message ? err.message : err), true);
+    });
+  });
+
+  // Prove a change with a key the account already has: the signature goes
+  // into the hidden field of the form that is being sent.
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest && ev.target.closest("[data-key-prove]");
+    if (!btn) return;
+    var form = btn.closest("form");
+    var field = form && form.querySelector('input[name="assertion"]');
+    if (!field) return;
+    var base = form.getAttribute("action").indexOf("/mail/") === 0 ? "/mail" : "/account";
+    btn.disabled = true;
+    post(base + "/factors/key/prove-start").then(function (o) {
+      return navigator.credentials.get({
+        publicKey: {
+          challenge: b64urlToBytes(o.challenge), rpId: o.rp_id,
+          allowCredentials: (o.allow || []).map(function (id) { return { type: "public-key", id: b64urlToBytes(id) }; }),
+          userVerification: "preferred", timeout: 120000
+        }
+      });
+    }).then(function (cred) {
+      field.value = JSON.stringify({
+        id: bytesToB64url(cred.rawId),
+        client_data: bytesToB64url(cred.response.clientDataJSON),
+        authenticator_data: bytesToB64url(cred.response.authenticatorData),
+        signature: bytesToB64url(cred.response.signature)
+      });
+      form.requestSubmit ? form.requestSubmit() : form.submit();
+    }).catch(function () {
+      btn.disabled = false;
+    });
+  });
+
+  // Sign in with a key instead of a code.
+  document.addEventListener("click", function (ev) {
+    var btn = ev.target.closest && ev.target.closest("[data-key-login]");
+    if (!btn) return;
+    var base = btn.getAttribute("data-key-login");
+    var next = btn.getAttribute("data-next") || "";
+    var msg = document.querySelector("[data-key-message]");
+    btn.disabled = true;
+    post(base + "/login/2fa/key/start").then(function (o) {
+      return navigator.credentials.get({
+        publicKey: {
+          challenge: b64urlToBytes(o.challenge), rpId: o.rp_id,
+          allowCredentials: (o.allow || []).map(function (id) { return { type: "public-key", id: b64urlToBytes(id) }; }),
+          userVerification: "preferred", timeout: 120000
+        }
+      });
+    }).then(function (cred) {
+      return post(base + "/login/2fa/key", {
+        next: next,
+        assertion: {
+          id: bytesToB64url(cred.rawId),
+          client_data: bytesToB64url(cred.response.clientDataJSON),
+          authenticator_data: bytesToB64url(cred.response.authenticatorData),
+          signature: bytesToB64url(cred.response.signature)
+        }
+      });
+    }).then(function (o) {
+      window.location.href = o.next || base + "/";
+    }).catch(function (err) {
+      btn.disabled = false;
+      say(msg, String(err && err.message ? err.message : err), true);
+    });
+  });
+})();

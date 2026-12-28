@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -161,4 +162,91 @@ func itoaID(id int64) string { // strconv without the import in a test file
 		id /= 10
 	}
 	return s
+}
+
+// The step of migration 037 that carries the second factor an account
+// already has into the new table runs ONCE, at the update, and no later
+// test ever reaches it again: the table is already there. So this runs the
+// migration's own statements, read out of the file that ships, against a
+// user and a mailbox that look the way 0.18 left them.
+//
+// The lab proved the user half on a real 0.18 appliance (upgrade test,
+// 2026-12-28); the mailbox half is proved here, because filling 0.18's
+// customers and domains by hand in a VM proves nothing extra.
+func TestTheMigrationCarriesAnExistingFactorOver(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	s := f.st
+
+	sqlText, err := migrations.ReadFile("migrations/037_auth_factors.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var moves []string
+	for _, stmt := range strings.Split(string(sqlText), ";") {
+		if strings.Contains(stmt, "INSERT INTO auth_factors") {
+			moves = append(moves, stmt)
+		}
+	}
+	if len(moves) != 2 {
+		t.Fatalf("the migration has %d statements that carry factors over, not 2", len(moves))
+	}
+
+	// an account and a mailbox as 0.18 left them, with no factor row
+	u, err := s.CreateUser(ctx, NewUser{Username: "oldone", Role: RoleAdmin, Password: "correct horse battery staple"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb := f.berta
+	if _, err := s.db.Exec(ctx, `UPDATE users SET totp_secret='SEALED-U', totp_enabled=true, totp_last_step=4242 WHERE id=$1`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE mailboxes SET totp_secret='SEALED-M', totp_enabled=true, totp_last_step=777 WHERE id=$1`, mb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `DELETE FROM auth_factors WHERE owner_id IN ($1, $2)`, itoaID(u.ID), mb.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stmt := range moves {
+		if _, err := s.db.Exec(ctx, stmt); err != nil {
+			t.Fatalf("the migration statement failed: %v", err)
+		}
+	}
+
+	for _, want := range []struct {
+		kind, id, secret string
+		step             int64
+	}{
+		{OwnerUser, itoaID(u.ID), "SEALED-U", 4242},
+		{OwnerMailbox, mb.ID, "SEALED-M", 777},
+	} {
+		// Factors, not FactorSecrets: the test writes a secret that is not
+		// really sealed, and FactorSecrets leaves a row it cannot open out.
+		list, err := s.Factors(ctx, want.kind, want.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got *Factor
+		for _, f := range list {
+			if f.Name == "Authenticator" {
+				got = f
+			}
+		}
+		if got == nil {
+			t.Fatalf("%s %s has no factor after the migration", want.kind, want.id)
+		}
+		if got.Kind != FactorTOTP || got.LastStep != want.step {
+			t.Errorf("%s: kind %q step %d, wanted totp step %d", want.kind, got.Kind, got.LastStep, want.step)
+		}
+		// The secret is carried over as it stands (it was sealed for this
+		// account's own column), so the app on the phone keeps working.
+		var raw string
+		if err := s.db.QueryRow(ctx, `SELECT secret FROM auth_factors WHERE id=$1`, got.ID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if raw != want.secret {
+			t.Errorf("%s: the secret was changed: %q", want.kind, raw)
+		}
+	}
 }

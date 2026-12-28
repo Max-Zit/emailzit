@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/auth"
 	"github.com/max-zit/emailzit/internal/store"
 	"github.com/max-zit/emailzit/internal/webauthn"
 )
@@ -245,4 +247,138 @@ func mustJSON(t testing.TB, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// The mail user's own page uses the same handlers as the panel account
+// page, with the mailbox as the owner. Nothing drove that half before, and
+// it has its own page, its own error path and its own template block, so
+// this walks it: the list, adding a second app with the password and a code
+// of the first, and the last factor that cannot be removed.
+func TestTheSecondFactorsOfAMailbox(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	h := s.Handler()
+
+	p := &store.Package{Slug: "mf", Name: "MF", MaxDomains: 2, MaxMailboxes: 2, MaxAliases: 2,
+		StorageMB: 100, MailboxMB: 10, MaxMailboxMB: 50, SendPerHour: 1, SendPerDay: 1, CustomerPerHour: 1, RcptPerMsg: 1}
+	if err := st.SavePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.CreateCustomer(ctx, store.NewCustomer{Name: "MF C", PackageID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.CreateDomain(ctx, store.Staff, c.ID, "factors.test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mb, err := st.CreateMailbox(ctx, store.Staff, store.NewMailbox{DomainID: d.ID, LocalPart: "ana", Password: factorPassword})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AddTOTPFactor(ctx, store.OwnerMailbox, mb.ID, "Phone", factorSecretA, 0); err != nil {
+		t.Fatal(err)
+	}
+	tok, _, err := st.CreateMailSession(ctx, mb.ID, store.StageFull, time.Hour, "127.0.0.1", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck := &http.Cookie{Name: "ezmail", Value: tok}
+
+	clock := time.Now()
+	s.SetClock(func() time.Time { return clock })
+	code := func(secret string) string {
+		v, err := auth.TOTPCode(secret, clock.Unix()/30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	post := func(path, body string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Origin", "http://example.com")
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Host = "example.com"
+		r.AddCookie(ck)
+		for _, x := range cookies {
+			r.AddCookie(x)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// the page offers the set-up and keeps the new secret in its cookie
+	w := post("/mail/factors/app/start", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("starting the set-up on the mail page: %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "Two-factor sign-in") {
+		t.Error("the mail user's page does not show the second factors")
+	}
+	var pending *http.Cookie
+	for _, x := range w.Result().Cookies() {
+		if strings.Contains(x.Name, "ezfactorapp") {
+			pending = x
+		}
+	}
+	if pending == nil {
+		t.Fatal("no cookie with the new secret")
+	}
+	secret := ""
+	for _, line := range strings.Split(w.Body.String(), "\n") {
+		if i := strings.Index(line, `class="secret"`); i >= 0 {
+			rest := line[i:]
+			if a, b := strings.Index(rest, ">"), strings.Index(rest, "</code>"); a >= 0 && b > a {
+				secret = strings.TrimSpace(rest[a+1 : b])
+			}
+		}
+	}
+	if len(secret) < 16 {
+		t.Fatalf("the page did not show the key as text (%q)", secret)
+	}
+
+	// the password alone is not enough
+	body := url.Values{"name": {"Desk"}, "password": {factorPassword}, "code": {""}, "new_code": {code(secret)}}.Encode()
+	if w := post("/mail/factors/app", body, pending); w.Code != http.StatusBadRequest {
+		t.Errorf("the password alone gave %d", w.Code)
+	}
+	if n, _ := st.CountFactors(ctx, store.OwnerMailbox, mb.ID, ""); n != 1 {
+		t.Fatalf("%d factors after the refused try", n)
+	}
+
+	clock = clock.Add(31 * time.Second)
+	body = url.Values{"name": {"Desk"}, "password": {factorPassword},
+		"code": {code(factorSecretA)}, "new_code": {code(secret)}}.Encode()
+	if w := post("/mail/factors/app", body, pending); w.Code != http.StatusSeeOther {
+		t.Fatalf("adding the second app: %d %s", w.Code, w.Body.String())
+	}
+	list, err := st.Factors(ctx, store.OwnerMailbox, mb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[1].Name != "Desk" {
+		t.Fatalf("factors after adding: %+v", list)
+	}
+
+	// the second app goes again, proved with a code of the first
+	clock = clock.Add(31 * time.Second)
+	body = url.Values{"password": {factorPassword}, "code": {code(factorSecretA)}}.Encode()
+	if w := post("/mail/factors/"+strconv.FormatInt(list[1].ID, 10)+"/delete", body); w.Code != http.StatusSeeOther {
+		t.Fatalf("removing the second app of the mailbox: %d %s", w.Code, w.Body.String())
+	}
+
+	// and the one that is left cannot go: a mailbox without a second
+	// factor could not sign in at all
+	clock = clock.Add(31 * time.Second)
+	body = url.Values{"password": {factorPassword}, "code": {code(factorSecretA)}}.Encode()
+	w = post("/mail/factors/"+strconv.FormatInt(list[0].ID, 10)+"/delete", body)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "last second factor") {
+		t.Fatalf("removing the last factor gave %d: %s", w.Code, w.Body.String())
+	}
+	left, _ := st.CountFactors(ctx, store.OwnerMailbox, mb.ID, "")
+	if left != 1 {
+		t.Fatalf("%d factors left; exactly the last one must stay", left)
+	}
 }

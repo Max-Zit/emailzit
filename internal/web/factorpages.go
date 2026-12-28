@@ -32,8 +32,14 @@ import (
 // pending secrets and challenges live in short-lived signed cookies, so a
 // restart of the server only means starting the step again.
 const (
-	factorAppCookie       = "ezfactorapp"
-	factorChallengeCookie = "ezfactorch"
+	factorAppCookie = "ezfactorapp"
+	// The challenge of a NEW key and the challenge that proves a change
+	// with a key the account already has live in COOKIES OF THEIR OWN. An
+	// account whose only factor is a key needs both at the same time to add
+	// a second key - two touches, the old key proving and the new one
+	// registering - and one cookie for both would wipe the other.
+	factorRegCookie       = "ezfactorreg" // "create|<challenge>"
+	factorChallengeCookie = "ezfactorch"  // "get|<challenge>"
 	factorStepLife        = 10 * time.Minute
 )
 
@@ -109,6 +115,8 @@ func (s *Server) provenByExistingFactor(w http.ResponseWriter, r *http.Request, 
 	// An account whose only factor is a key proves it with the key itself.
 	if raw := r.FormValue("assertion"); raw != "" {
 		if f, err := s.assertRegisteredKey(r, o, raw); err == nil {
+			// The challenge is spent: it must not prove a second change.
+			s.clearFactorCookie(w, r, factorChallengeCookie)
 			s.guard.success(clientIP(r), o.guardKey())
 			s.log.Info("a security key proved a change of the second factors", "owner", o.Audit, "key", f.Name)
 			return true
@@ -162,7 +170,11 @@ func (s *Server) handleFactorAppStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if n >= store.MaxTOTPFactors {
-		s.factorError(w, r, o, http.StatusBadRequest, "An account can have at most %d authenticator apps. Remove one first.")
+		// Spelled out, like every other limit in the panel: the message is
+		// translated as it stands, so a verb for the number would reach the
+		// person unfilled (TestTheTextOfTheAppLimit keeps it in step with
+		// store.MaxTOTPFactors).
+		s.factorError(w, r, o, http.StatusBadRequest, "An account can have at most five authenticator apps. Remove one first.")
 		return
 	}
 	secret := auth.NewTOTPSecret()
@@ -273,7 +285,7 @@ func (s *Server) handleFactorKeyStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ch := auth.RandomToken(24)
-	s.setFactorCookie(w, r, factorChallengeCookie, "create|"+ch)
+	s.setFactorCookie(w, r, factorRegCookie, "create|"+ch)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"challenge":  webauthn.B64.EncodeToString([]byte(ch)),
 		"rp_id":      rpID,
@@ -313,7 +325,7 @@ func (s *Server) handleFactorKeyAdd(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "no_host_name", "a security key needs an address with a host name", "")
 		return
 	}
-	ch, ok := s.factorChallenge(r, "create")
+	ch, ok := s.factorChallenge(r, factorRegCookie, "create")
 	if !ok {
 		apiError(w, http.StatusBadRequest, "expired", "the set-up took too long; start again", "")
 		return
@@ -329,6 +341,7 @@ func (s *Server) handleFactorKeyAdd(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "key_refused", storeErr(err), "")
 		return
 	}
+	s.clearFactorCookie(w, r, factorRegCookie)
 	s.clearFactorCookie(w, r, factorChallengeCookie)
 	s.factorChanged(r, o, f, true)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": f.Name})
@@ -380,7 +393,7 @@ func (s *Server) assertKey(r *http.Request, o *owner, as webauthn.Assertion, pur
 	if !ok {
 		return nil, errors.New("a security key needs an address with a host name")
 	}
-	ch, ok := s.factorChallenge(r, purpose)
+	ch, ok := s.factorChallenge(r, factorChallengeCookie, purpose)
 	if !ok {
 		return nil, errors.New("the step took too long; start again")
 	}
@@ -566,9 +579,10 @@ func (s *Server) factorCookie(r *http.Request, base string) (string, bool) {
 	return body[j+1:], true
 }
 
-// factorChallenge reads the challenge of a step of this purpose.
-func (s *Server) factorChallenge(r *http.Request, purpose string) ([]byte, bool) {
-	v, ok := s.factorCookie(r, factorChallengeCookie)
+// factorChallenge reads the challenge of a step out of its own cookie and
+// insists that the cookie was written for this purpose.
+func (s *Server) factorChallenge(r *http.Request, base, purpose string) ([]byte, bool) {
+	v, ok := s.factorCookie(r, base)
 	if !ok {
 		return nil, false
 	}

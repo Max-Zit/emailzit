@@ -1,6 +1,3 @@
-// Package webauthn checks security keys and passkeys (W3C Web
-// Authentication) as a second factor: registration without attestation
-// ("none") and sign-in assertions with ES256, EdDSA or RS256.
 package webauthn
 
 import (

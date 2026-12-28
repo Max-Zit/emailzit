@@ -235,10 +235,9 @@ func (s *Server) connectPageData(r *http.Request, req *store.ConnectRequest, cli
 	if u := userFrom(r); u != nil {
 		// An account with an authenticator app confirms with a code; one
 		// that has only a security key cannot type a code on this page, so
-		// it confirms with its password (0.19, finding N8).
-		if n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP); err == nil {
-			d.Code2FA = n > 0
-		}
+		// it confirms with its password (0.19, finding N8). The page asks
+		// the same question as the check that follows it.
+		d.Code2FA = s.connectWantsCode(r, u)
 	}
 	d.SelfSSO = d.Known == "" && s.connectSelfSSO(r, req.Origin)
 	return d
@@ -377,7 +376,7 @@ func (s *Server) connectConfirmed(r *http.Request, u *store.User) bool {
 		s.guard.fail(r.Context(), ip, u.Username, "connect approval")
 		return false
 	}
-	if n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP); err == nil && n > 0 {
+	if s.connectWantsCode(r, u) {
 		code := strings.ReplaceAll(strings.TrimSpace(r.FormValue("code")), " ", "")
 		if len(code) != 6 {
 			return fail()
@@ -631,8 +630,14 @@ func (s *Server) handleConnectEnd(w http.ResponseWriter, r *http.Request) {
 }
 
 // connectWantsCode reports whether the Allow page asked this account for a
-// code (it has an authenticator app) rather than for its password.
+// code (it has an authenticator app) rather than for its password. A
+// question the database cannot answer counts as yes: the password alone
+// must never be enough for an account that has an app.
 func (s *Server) connectWantsCode(r *http.Request, u *store.User) bool {
 	n, err := s.store.CountFactors(r.Context(), store.OwnerUser, userOwnerID(u), store.FactorTOTP)
-	return err == nil && n > 0
+	if err != nil {
+		s.log.Error("counting the authenticator apps of an account", "user", u.Username, "err", err)
+		return true
+	}
+	return n > 0
 }

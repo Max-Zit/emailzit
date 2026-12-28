@@ -35,8 +35,11 @@ func (s *Server) syncSpam(ctx context.Context, customerID, address string) error
 	}
 	if err := s.Mail.Spam(ctx, customerID, address); err != nil {
 		object := "customer:" + customerID
-		if address != "" {
+		switch {
+		case address != "":
 			object = "mailbox:" + address
+		case customerID == "":
+			object = "every mailbox of this server"
 		}
 		s.mailStepFailed(ctx, "spam scripts", object, err)
 		return errSavedNotApplied

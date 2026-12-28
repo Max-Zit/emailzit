@@ -242,21 +242,39 @@ func (s *Store) RenameFactor(ctx context.Context, ownerKind, ownerID string, id 
 // sign-in is required for every account here, so an account without a
 // factor could not sign in at all (an administrator's reset is the way out
 // of a lost phone, ResetFactors).
+//
+// Counting and deleting happen in ONE transaction that locks the account's
+// rows first. Two removals sent at the same moment would otherwise both see
+// two factors and both delete, and the account would be left with none -
+// locked out until an administrator resets it.
 func (s *Store) DeleteFactor(ctx context.Context, ownerKind, ownerID string, id int64) error {
-	n, err := s.CountFactors(ctx, ownerKind, ownerID, "")
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	if n <= 1 {
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, `SELECT id FROM auth_factors WHERE owner_kind=$1 AND owner_id=$2 FOR UPDATE`,
+		ownerKind, ownerID)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err
+	}
+	if len(ids) <= 1 {
 		return ErrLastFactor
 	}
-	tag, err := s.db.Exec(ctx, `DELETE FROM auth_factors WHERE id=$3 AND owner_kind=$1 AND owner_id=$2`,
+	tag, err := tx.Exec(ctx, `DELETE FROM auth_factors WHERE id=$3 AND owner_kind=$1 AND owner_id=$2`,
 		ownerKind, ownerID, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
 		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
 	}
 	return s.mirrorFirstApp(ctx, ownerKind, ownerID)
 }

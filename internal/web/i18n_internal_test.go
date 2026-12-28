@@ -59,6 +59,14 @@ func uiTexts(t *testing.T) map[string]bool {
 	out[conflictNote] = true
 	out[refusedNote] = true
 	out[acmeRefusedText] = true
+	// The sign-in page translates this one itself (translate(), not p.T),
+	// and the reasons of a skipped certificate name come out of
+	// internal/acmecert, which this extractor does not read. Without them
+	// here "i18n prune" would throw their translations away.
+	out["There is no setup token. Restart the server: it makes one when it has no users."] = true
+	out["the name does not resolve"] = true
+	out["the name points at another server"] = true
+	out["the mail host is not ready"] = true
 	// notes of the DNS records
 	for _, r := range mailRecords(&store.Domain{Name: "example.com"}, MailSettings{Hostname: "mail.example.com"}, &store.DKIMKey{Domain: "example.com", Selector: "s"}) {
 		out[r.Note] = true

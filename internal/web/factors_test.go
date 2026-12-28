@@ -198,3 +198,11 @@ func TestSignInWithTheSecondApp(t *testing.T) {
 		t.Errorf("the first app was spent by the second one's code (%v %v)", f, ok)
 	}
 }
+
+// The limit of authenticator apps is spelled out in the message the person
+// reads, so the number in the text and the constant must stay in step.
+func TestTheTextOfTheAppLimit(t *testing.T) {
+	if store.MaxTOTPFactors != 5 {
+		t.Fatalf("the limit is %d, but the message says five apps (factorpages.go)", store.MaxTOTPFactors)
+	}
+}

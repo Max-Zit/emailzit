@@ -277,7 +277,32 @@ document.addEventListener("click", function (ev) {
     if (!name || !password) { say(msg, box.getAttribute("data-key-need") || "Name and password are needed.", true); return; }
     btn.disabled = true;
     say(msg, box.getAttribute("data-key-wait") || "Touch the key now …");
-    post(base + "/factors/key/start").then(function (o) {
+    // Adding a factor needs a factor the account already has. With no code
+    // typed, an account that has a key proves it with that key first: the
+    // old key is touched, then the new one. Both challenges live in
+    // cookies of their own, so neither step wipes the other.
+    var proveFirst = code === "" && box.getAttribute("data-key-own") === "1";
+    var assertion = "";
+    var started = proveFirst ? post(base + "/factors/key/prove-start").then(function (o) {
+      return navigator.credentials.get({
+        publicKey: {
+          challenge: b64urlToBytes(o.challenge), rpId: o.rp_id,
+          allowCredentials: (o.allow || []).map(function (id) { return { type: "public-key", id: b64urlToBytes(id) }; }),
+          userVerification: "preferred", timeout: 120000
+        }
+      });
+    }).then(function (cred) {
+      assertion = JSON.stringify({
+        id: bytesToB64url(cred.rawId),
+        client_data: bytesToB64url(cred.response.clientDataJSON),
+        authenticator_data: bytesToB64url(cred.response.authenticatorData),
+        signature: bytesToB64url(cred.response.signature)
+      });
+      say(msg, box.getAttribute("data-key-wait2") || "Now touch the NEW key …");
+    }) : Promise.resolve();
+    started.then(function () {
+      return post(base + "/factors/key/start");
+    }).then(function (o) {
       return navigator.credentials.create({
         publicKey: {
           challenge: b64urlToBytes(o.challenge),
@@ -291,7 +316,7 @@ document.addEventListener("click", function (ev) {
       });
     }).then(function (cred) {
       return post(base + "/factors/key", {
-        name: name, password: password, code: code,
+        name: name, password: password, code: code, assertion: assertion,
         registration: {
           id: bytesToB64url(cred.rawId),
           client_data: bytesToB64url(cred.response.clientDataJSON),

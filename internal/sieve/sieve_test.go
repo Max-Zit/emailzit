@@ -62,3 +62,26 @@ func TestSpamScript(t *testing.T) {
 		t.Fatal("levels")
 	}
 }
+
+// A carriage return of its own may not reach the script: a Sieve quoted
+// string allows CRLF but not a bare CR, and Dovecot refuses the whole
+// script, so the person only reads that the filters could not be saved.
+// A browser sends CRLF, the API sends whatever the client wrote.
+func TestABareCarriageReturnBecomesALineBreak(t *testing.T) {
+	s := Settings{AutoReply: AutoReply{On: true, Days: 1, Subject: "away", Body: "first\rsecond\r\nthird\nfourth"}}
+	if err := s.Validate(); err != nil {
+		t.Fatalf("refused: %v", err)
+	}
+	script := s.Script("ana@example.com")
+	if script == "" {
+		t.Fatal("no script")
+	}
+	for i := 0; i < len(script); i++ {
+		if script[i] == '\r' && (i+1 >= len(script) || script[i+1] != '\n') {
+			t.Fatalf("a carriage return of its own at %d: %q", i, script)
+		}
+		if script[i] == '\n' && (i == 0 || script[i-1] != '\r') {
+			t.Fatalf("a line feed of its own at %d: %q", i, script)
+		}
+	}
+}

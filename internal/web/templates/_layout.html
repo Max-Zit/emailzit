@@ -230,10 +230,13 @@
   </div>
   {{if .KeysOK}}{{if lt .Keys .MaxKeys}}
   <details class="mt" id="addkey"><summary class="btn secondary">{{template "icon" "key"}}{{$p.T "Add a security key or passkey"}}</summary>
-    <div class="stack mt" data-key-form="{{$base}}">
+    <div class="stack mt" data-key-form="{{$base}}" data-key-own="{{if gt $.Keys 0}}1{{end}}"
+         data-key-need="{{$p.T "Give the key a name and enter your password."}}"
+         data-key-wait="{{$p.T "Touch the key now …"}}"
+         data-key-wait2="{{$p.T "Now touch the NEW key …"}}">
       <label>{{$p.T "Name of this key"}}<input data-key-name required maxlength="60" placeholder="{{$p.T "for example the key on the keyring"}}"></label>
       <label>{{$p.T "Your password"}}<input type="password" data-key-password required autocomplete="current-password"></label>
-      <label>{{$p.T "Code from an app you already have"}}<input data-key-code inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{$p.T "Leave it empty if this account has no app, and prove it with a key you already have."}}</small></label>
+      <label>{{$p.T "Code from an app you already have"}}<input data-key-code inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="123456" class="code"><small>{{if gt $.Keys 0}}{{$p.T "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it."}}{{else}}{{$p.T "A code of one of the apps of this account."}}{{end}}</small></label>
       <div><button type="button" class="primary" data-key-register>{{template "icon" "key"}}{{$p.T "Touch the key now"}}</button></div>
       <p class="small" data-key-message role="status"></p>
     </div>

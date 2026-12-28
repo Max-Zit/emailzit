@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-
 	"strings"
 
 	"github.com/max-zit/emailzit/internal/auth"

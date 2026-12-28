@@ -203,6 +203,16 @@ func (h *Helper) dumpDB(ctx context.Context, dbURL, path string) error {
 }
 
 func (h *Helper) restoreDB(ctx context.Context, dbURL, path string) error {
+	// First prove the backup is readable, then empty EmailZit's part of the
+	// schema: pg_restore --clean alone would leave behind what the failed
+	// version created, and every later update would stop at "already
+	// exists" (see dbreset.go).
+	if err := readableDump(ctx, path); err != nil {
+		return err
+	}
+	if err := h.resetSchema(ctx, dbURL); err != nil {
+		return err
+	}
 	if db, sock, ok := socketDB(dbURL); ok {
 		f, err := os.Open(path) // #nosec G304 -- our own backup path
 		if err != nil {

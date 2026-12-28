@@ -1,0 +1,106 @@
+{
+"cs": {
+ "A code of one of the apps of this account.": "Kód jedné z aplikací tohoto účtu.",
+ "An account can have at most five authenticator apps. Remove one first.": "Účet může mít nejvýše pět autentizačních aplikací. Nejprve jednu odeberte.",
+ "Give the key a name and enter your password.": "Pojmenujte klíč a zadejte své heslo.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Nechte prázdné, pokud tento účet nemá aplikaci: nejprve se dotknete klíče, který už máte, a potom nového.",
+ "Now touch the NEW key …": "Nyní se dotkněte NOVÉHO klíče …",
+ "Touch the key now …": "Dotkněte se klíče …"
+},
+"de": {
+ "A code of one of the apps of this account.": "Code einer der Apps dieses Kontos.",
+ "An account can have at most five authenticator apps. Remove one first.": "Ein Konto kann höchstens fünf Authenticator-Apps haben. Entfernen Sie zuerst eine.",
+ "Give the key a name and enter your password.": "Geben Sie dem Schlüssel einen Namen und Ihr Passwort ein.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Leer lassen, wenn dieses Konto keine App hat: Sie berühren dann zuerst einen Schlüssel, den Sie schon haben, und danach den neuen.",
+ "Now touch the NEW key …": "Jetzt den NEUEN Schlüssel berühren …",
+ "Touch the key now …": "Schlüssel jetzt berühren …"
+},
+"es": {
+ "A code of one of the apps of this account.": "Código de una de las aplicaciones de esta cuenta.",
+ "An account can have at most five authenticator apps. Remove one first.": "Una cuenta puede tener como máximo cinco aplicaciones de autenticación. Quite una primero.",
+ "Give the key a name and enter your password.": "Dé un nombre a la llave e introduzca su contraseña.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Déjelo vacío si esta cuenta no tiene aplicación: entonces toca primero una llave que ya tiene y después la nueva.",
+ "Now touch the NEW key …": "Ahora toque la llave NUEVA …",
+ "Touch the key now …": "Toque la llave ahora …"
+},
+"fr": {
+ "A code of one of the apps of this account.": "Code de l'une des applications de ce compte.",
+ "An account can have at most five authenticator apps. Remove one first.": "Un compte peut avoir au plus cinq applications d'authentification. Retirez-en une d'abord.",
+ "Give the key a name and enter your password.": "Donnez un nom à la clé et entrez votre mot de passe.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Laissez vide si ce compte n'a pas d'application : vous touchez alors d'abord une clé que vous avez déjà, puis la nouvelle.",
+ "Now touch the NEW key …": "Touchez maintenant la NOUVELLE clé …",
+ "Touch the key now …": "Touchez la clé maintenant …"
+},
+"it": {
+ "A code of one of the apps of this account.": "Codice di una delle applicazioni di questo account.",
+ "An account can have at most five authenticator apps. Remove one first.": "Un account può avere al massimo cinque applicazioni di autenticazione. Rimuovetene prima una.",
+ "Give the key a name and enter your password.": "Date un nome alla chiave e inserite la vostra password.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Lasciate vuoto se questo account non ha un'applicazione: toccate prima una chiave che avete già e poi quella nuova.",
+ "Now touch the NEW key …": "Ora toccate la chiave NUOVA …",
+ "Touch the key now …": "Toccate la chiave ora …"
+},
+"ja": {
+ "A code of one of the apps of this account.": "このアカウントのいずれかのアプリのコード。",
+ "An account can have at most five authenticator apps. Remove one first.": "1 つのアカウントに登録できる認証アプリは最大 5 つです。先に 1 つ削除してください。",
+ "Give the key a name and enter your password.": "キーに名前を付け、パスワードを入力してください。",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "このアカウントにアプリがない場合は空のままにしてください。すでにお持ちのキーに先にタッチし、その後で新しいキーにタッチします。",
+ "Now touch the NEW key …": "次に新しいキーにタッチしてください …",
+ "Touch the key now …": "今キーにタッチしてください …"
+},
+"nl": {
+ "A code of one of the apps of this account.": "Code uit een van de apps van dit account.",
+ "An account can have at most five authenticator apps. Remove one first.": "Een account kan hoogstens vijf authenticator-apps hebben. Verwijder er eerst een.",
+ "Give the key a name and enter your password.": "Geef de sleutel een naam en voer uw wachtwoord in.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Laat het leeg als dit account geen app heeft: u raakt dan eerst een sleutel aan die u al heeft en daarna de nieuwe.",
+ "Now touch the NEW key …": "Raak nu de NIEUWE sleutel aan …",
+ "Touch the key now …": "Raak de sleutel nu aan …"
+},
+"pl": {
+ "A code of one of the apps of this account.": "Kod jednej z aplikacji tego konta.",
+ "An account can have at most five authenticator apps. Remove one first.": "Konto może mieć najwyżej pięć aplikacji uwierzytelniających. Najpierw usuń jedną.",
+ "Give the key a name and enter your password.": "Nadaj kluczowi nazwę i wpisz swoje hasło.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Zostaw puste, jeśli to konto nie ma aplikacji: najpierw dotkniesz klucza, który już masz, a potem nowego.",
+ "Now touch the NEW key …": "Teraz dotknij NOWEGO klucza …",
+ "Touch the key now …": "Dotknij klucza teraz …"
+},
+"pt": {
+ "A code of one of the apps of this account.": "Código de uma das aplicações desta conta.",
+ "An account can have at most five authenticator apps. Remove one first.": "Uma conta pode ter no máximo cinco aplicações de autenticação. Remova uma primeiro.",
+ "Give the key a name and enter your password.": "Dê um nome à chave e introduza a sua palavra-passe.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Deixe vazio se esta conta não tiver aplicação: toca primeiro numa chave que já tem e depois na nova.",
+ "Now touch the NEW key …": "Agora toque na chave NOVA …",
+ "Touch the key now …": "Toque na chave agora …"
+},
+"ru": {
+ "A code of one of the apps of this account.": "Код одного из приложений этой учётной записи.",
+ "An account can have at most five authenticator apps. Remove one first.": "У учётной записи может быть не больше пяти приложений-аутентификаторов. Сначала удалите одно.",
+ "Give the key a name and enter your password.": "Дайте ключу название и введите свой пароль.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Оставьте пустым, если у этой учётной записи нет приложения: сначала вы коснётесь ключа, который у вас уже есть, затем нового.",
+ "Now touch the NEW key …": "Теперь коснитесь НОВОГО ключа …",
+ "Touch the key now …": "Коснитесь ключа сейчас …"
+},
+"sr": {
+ "A code of one of the apps of this account.": "Kod jedne od aplikacija ovog naloga.",
+ "An account can have at most five authenticator apps. Remove one first.": "Nalog može imati najviše pet aplikacija za potvrdu. Prvo uklonite jednu.",
+ "Give the key a name and enter your password.": "Dajte ključu ime i unesite svoju lozinku.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Ostavite prazno ako ovaj nalog nema aplikaciju: tada prvo dodirnete ključ koji već imate, a zatim novi.",
+ "Now touch the NEW key …": "Sada dodirnite NOVI ključ …",
+ "Touch the key now …": "Dodirnite ključ sada …"
+},
+"tr": {
+ "A code of one of the apps of this account.": "Bu hesabın uygulamalarından birinin kodu.",
+ "An account can have at most five authenticator apps. Remove one first.": "Bir hesapta en fazla beş kimlik doğrulama uygulaması olabilir. Önce birini kaldırın.",
+ "Give the key a name and enter your password.": "Anahtara bir ad verin ve parolanızı girin.",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "Bu hesapta uygulama yoksa boş bırakın: önce hâlihazırda sahip olduğunuz bir anahtara, sonra yenisine dokunursunuz.",
+ "Now touch the NEW key …": "Şimdi YENİ anahtara dokunun …",
+ "Touch the key now …": "Anahtara şimdi dokunun …"
+},
+"zh": {
+ "A code of one of the apps of this account.": "此账户某个应用的验证码。",
+ "An account can have at most five authenticator apps. Remove one first.": "一个账户最多可以有五个验证器应用。请先移除一个。",
+ "Give the key a name and enter your password.": "请为密钥命名并输入您的密码。",
+ "Leave it empty if this account has no app: you then touch a key you already have first, and the new one after it.": "如果此账户没有应用，请留空：先触碰您已有的密钥，然后再触碰新的密钥。",
+ "Now touch the NEW key …": "现在触碰新密钥 …",
+ "Touch the key now …": "现在触碰密钥 …"
+}
+}

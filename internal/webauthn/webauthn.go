@@ -50,9 +50,10 @@ type Credential struct {
 }
 
 type clientData struct {
-	Type      string `json:"type"`
-	Challenge string `json:"challenge"`
-	Origin    string `json:"origin"`
+	Type        string `json:"type"`
+	Challenge   string `json:"challenge"`
+	Origin      string `json:"origin"`
+	CrossOrigin bool   `json:"crossOrigin"`
 }
 
 // checkClientData verifies the type, the challenge and the origin.
@@ -67,6 +68,13 @@ func checkClientData(raw []byte, typ string, challenge []byte, origins []string)
 	got, err := B64.DecodeString(c.Challenge)
 	if err != nil || len(challenge) == 0 || subtle.ConstantTimeCompare(got, challenge) != 1 {
 		return errors.New("wrong challenge")
+	}
+	// The call must come from the page itself, not from a frame of another
+	// site inside it. The console forbids being framed at all
+	// (frame-ancestors 'none'), so this is the second lock on the same
+	// door - and the one the standard asks for.
+	if c.CrossOrigin {
+		return errors.New("the key answered inside a frame of another site")
 	}
 	for _, o := range origins {
 		if c.Origin == o {

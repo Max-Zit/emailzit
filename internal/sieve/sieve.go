@@ -116,7 +116,12 @@ func (s *Settings) Validate() error {
 func quote(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
+	// A Sieve quoted string may hold CRLF but NOT a carriage return of its
+	// own (RFC 5228), and Dovecot then refuses the whole script. A browser
+	// sends CRLF, but the API takes whatever the client wrote, so every
+	// line ending becomes CRLF here.
 	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
 	s = strings.ReplaceAll(s, "\n", "\r\n")
 	return `"` + s + `"`
 }

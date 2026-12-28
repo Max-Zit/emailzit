@@ -895,6 +895,7 @@
   "The certificate is installed; Postfix and Dovecot use it now.": "Das Zertifikat ist installiert; Postfix und Dovecot verwenden es jetzt.",
   "The certificate of this server does not cover yet:": "Das Zertifikat dieses Servers deckt noch nicht ab:",
   "The chain of %d entries is intact: no entry was changed or deleted.": "Die Kette aus %d Einträgen ist intakt: Kein Eintrag wurde geändert oder gelöscht.",
+  "The change could not be saved. Try again.": "Die Änderung konnte nicht gespeichert werden. Versuchen Sie es noch einmal.",
   "The claim is open: publish the record shown and press Prove it.": "Der Anspruch ist offen: Veröffentlichen Sie den gezeigten Eintrag und drücken Sie Nachweisen.",
   "The code is wrong or was already used.": "Der Code ist falsch oder wurde bereits verwendet.",
   "The code is wrong. Check that the time of your phone is correct and try again.": "Der Code ist falsch. Prüfen Sie, ob die Uhrzeit Ihres Telefons stimmt, und versuchen Sie es erneut.",

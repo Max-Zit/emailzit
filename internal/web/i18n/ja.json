@@ -895,6 +895,7 @@
   "The certificate is installed; Postfix and Dovecot use it now.": "証明書をインストールしました。Postfix と Dovecot が使用しています。",
   "The certificate of this server does not cover yet:": "このサーバーの証明書がまだ含んでいない名前：",
   "The chain of %d entries is intact: no entry was changed or deleted.": "%d 件のエントリのチェーンは完全です。変更または削除されたエントリはありません。",
+  "The change could not be saved. Try again.": "変更を保存できませんでした。もう一度お試しください。",
   "The claim is open: publish the record shown and press Prove it.": "申し立ては開いています。表示されたレコードを公開し、「証明する」を押してください。",
   "The code is wrong or was already used.": "コードが間違っているか、すでに使用されています。",
   "The code is wrong. Check that the time of your phone is correct and try again.": "コードが間違っています。電話の時刻が正しいことを確認して、もう一度お試しください。",

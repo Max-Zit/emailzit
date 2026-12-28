@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,11 +39,19 @@ const MaxTOTPFactors = 5
 // A key cannot be guessed, so this is only there to keep the list readable.
 const MaxKeyFactors = 10
 
+// FactorMessage is an error whose text is written for the person and may
+// be shown as it stands. Everything else that comes out of this file is
+// for the log only, so no database detail reaches a page (the HostZit
+// routine's fifth point, 2026-12-28).
+type FactorMessage string
+
+func (m FactorMessage) Error() string { return string(m) }
+
 // ErrLastFactor is returned when the only remaining factor would go.
-var ErrLastFactor = errors.New("this is the last second factor of the account; add another one first")
+const ErrLastFactor = FactorMessage("this is the last second factor of the account; add another one first")
 
 // ErrTooManyFactors is returned when the limit of that kind is reached.
-var ErrTooManyFactors = errors.New("the limit of second factors of this kind is reached; remove one first")
+const ErrTooManyFactors = FactorMessage("the limit of second factors of this kind is reached; remove one first")
 
 // Factor is one second factor. Secret is empty unless it was loaded with
 // the secrets (only the sign-in does that).
@@ -147,11 +156,15 @@ func (s *Store) CountFactors(ctx context.Context, ownerKind, ownerID, kind strin
 func cleanFactorName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 60 {
-		return "", errors.New("give the app or the key a name (up to 60 characters)")
+		return "", FactorMessage("give the app or the key a name (up to 60 characters)")
 	}
+	// The name travels into mails and audit lines, so a character that
+	// changes how the text around it reads has no business in it: control
+	// characters and the format characters (bidi overrides and the like,
+	// unicode.Cf) are refused (the HostZit routine's sixth point).
 	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return "", errors.New("the name may not hold control characters")
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return "", FactorMessage("the name may not hold control characters")
 		}
 	}
 	return name, nil
@@ -189,7 +202,7 @@ func (s *Store) AddKeyFactor(ctx context.Context, ownerKind, ownerID, name strin
 		return nil, err
 	}
 	if len(credID) == 0 || len(publicKey) == 0 {
-		return nil, errors.New("the key did not send a credential")
+		return nil, FactorMessage("the key did not send a credential")
 	}
 	n, err := s.CountFactors(ctx, ownerKind, ownerID, FactorKey)
 	if err != nil {
@@ -213,10 +226,10 @@ func (s *Store) AddKeyFactor(ctx context.Context, ownerKind, ownerID, name strin
 // nameTaken turns the unique violation of the name into a readable error.
 func nameTaken(err error) error {
 	if err != nil && isUnique(err) && strings.Contains(err.Error(), "name") {
-		return errors.New("a second factor of this name already exists")
+		return FactorMessage("a second factor of this name already exists")
 	}
 	if err != nil && isUnique(err) {
-		return errors.New("this security key is already registered")
+		return FactorMessage("this security key is already registered")
 	}
 	return err
 }

@@ -30,7 +30,7 @@ func uiTexts(t *testing.T) map[string]bool {
 		}
 	}
 	// Go: messages passed to translate/T/redirect/show*/fail and errors.
-	goMsg := regexp.MustCompile(`(?:translate\([^,\n]+, |uiErrf?\(|\.T\(|fail\(|redirect\(w, r, [^\n]*?, |redirectErr\(w, r, [^,\n]+, |bounceErr\(w, r, [^,\n]+, |show\w+\(w, r, http\.Status\w+, [^"\n]*?|factorError\(w, r, o, http\.Status\w+, |errors\.New\(|label\()"((?:[^"\\]|\\.)+)"`)
+	goMsg := regexp.MustCompile(`(?:translate\([^,\n]+, |uiErrf?\(|\.T\(|fail\(|redirect\(w, r, [^\n]*?, |redirectErr\(w, r, [^,\n]+, |bounceErr\(w, r, [^,\n]+, |show\w+\(w, r, http\.Status\w+, [^"\n]*?|factorError\(w, r, o, http\.Status\w+, |errors\.New\(|FactorMessage\(|label\()"((?:[^"\\]|\\.)+)"`)
 	for _, dir := range []string{".", "../store", "../webmail", "../sieve"} {
 		gofiles, _ := filepath.Glob(filepath.Join(dir, "*.go"))
 		for _, f := range gofiles {
@@ -67,6 +67,8 @@ func uiTexts(t *testing.T) map[string]bool {
 	out["the name does not resolve"] = true
 	out["the name points at another server"] = true
 	out["the mail host is not ready"] = true
+	// factorErrText answers with this when the error is not one of ours.
+	out["The change could not be saved. Try again."] = true
 	// notes of the DNS records
 	for _, r := range mailRecords(&store.Domain{Name: "example.com"}, MailSettings{Hostname: "mail.example.com"}, &store.DKIMKey{Domain: "example.com", Selector: "s"}) {
 		out[r.Note] = true

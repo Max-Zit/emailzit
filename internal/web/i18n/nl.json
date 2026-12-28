@@ -895,6 +895,7 @@
   "The certificate is installed; Postfix and Dovecot use it now.": "Het certificaat is geïnstalleerd; Postfix en Dovecot gebruiken het nu.",
   "The certificate of this server does not cover yet:": "Het certificaat van deze server dekt nog niet:",
   "The chain of %d entries is intact: no entry was changed or deleted.": "De keten van %d items is intact: geen item is gewijzigd of verwijderd.",
+  "The change could not be saved. Try again.": "De wijziging kon niet worden opgeslagen. Probeer het opnieuw.",
   "The claim is open: publish the record shown and press Prove it.": "De claim staat open: publiceer het getoonde record en druk op Bewijzen.",
   "The code is wrong or was already used.": "De code is onjuist of al gebruikt.",
   "The code is wrong. Check that the time of your phone is correct and try again.": "De code is onjuist. Controleer of de tijd van uw telefoon klopt en probeer het opnieuw.",

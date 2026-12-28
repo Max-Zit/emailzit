@@ -243,7 +243,7 @@ func (s *Server) handleFactorAppAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := s.store.AddTOTPFactor(r.Context(), o.Kind, o.ID, r.FormValue("name"), secret, step)
 	if err != nil {
-		s.factorError(w, r, o, http.StatusBadRequest, storeErr(err))
+		s.factorError(w, r, o, http.StatusBadRequest, s.factorErrText(err))
 		return
 	}
 	s.clearFactorCookie(w, r, factorAppCookie)
@@ -338,7 +338,7 @@ func (s *Server) handleFactorKeyAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	f, err := s.store.AddKeyFactor(r.Context(), o.Kind, o.ID, in.Name, cred.ID, cred.PublicKey, cred.Alg, int64(cred.SignCount))
 	if err != nil {
-		apiError(w, http.StatusBadRequest, "key_refused", storeErr(err), "")
+		apiError(w, http.StatusBadRequest, "key_refused", s.factorErrText(err), "")
 		return
 	}
 	s.clearFactorCookie(w, r, factorRegCookie)
@@ -444,7 +444,7 @@ func (s *Server) handleFactorRename(w http.ResponseWriter, r *http.Request) {
 	}
 	// Renaming changes no access, so it does not need the full proof.
 	if err := s.store.RenameFactor(r.Context(), o.Kind, o.ID, factorID(r), r.FormValue("name")); err != nil {
-		s.factorError(w, r, o, http.StatusBadRequest, storeErr(err))
+		s.factorError(w, r, o, http.StatusBadRequest, s.factorErrText(err))
 		return
 	}
 	s.auditAs(r, o.By, "2fa.rename", o.Audit, "a second factor was renamed to %q", strings.TrimSpace(r.FormValue("name")))
@@ -480,7 +480,7 @@ func (s *Server) handleFactorDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteFactor(r.Context(), o.Kind, o.ID, gone.ID); err != nil {
-		s.factorError(w, r, o, http.StatusBadRequest, storeErr(err))
+		s.factorError(w, r, o, http.StatusBadRequest, s.factorErrText(err))
 		return
 	}
 	s.factorChanged(r, o, gone, false)
@@ -702,6 +702,23 @@ func (s *Server) handleLoginKeyStart(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// endPendingLogin throws away the half-finished sign-in (the session that
+// waits for its second factor) and its cookie, the way the code page does
+// when the guard closes.
+func (s *Server) endPendingLogin(w http.ResponseWriter, r *http.Request, o *owner) {
+	if o.Kind == store.OwnerMailbox {
+		if x := mailSessionFrom(r); x != nil {
+			_ = s.store.DeleteMailSession(r.Context(), x.Hash)
+		}
+		s.clearMailCookie(w, r)
+		return
+	}
+	if x := sessionFrom(r); x != nil {
+		_ = s.store.DeleteSession(r.Context(), x.Hash)
+	}
+	s.clearSessionCookie(w, r)
+}
+
 // handleLoginKey finishes the sign-in with a key.
 func (s *Server) handleLoginKey(w http.ResponseWriter, r *http.Request) {
 	o, finish := s.mfaOwner(r)
@@ -716,9 +733,20 @@ func (s *Server) handleLoginKey(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
+	// An answer to a challenge that is not open any more (the step timed
+	// out, or the form was sent twice) is not a guess: it is refused
+	// WITHOUT counting, or a double submit would spend the account's tries
+	// (the HostZit routine's third point, 2026-12-28).
+	if _, ok := s.factorChallenge(r, factorChallengeCookie, "get"); !ok {
+		apiError(w, http.StatusBadRequest, "expired", "the step took too long; start again", "")
+		return
+	}
 	// Counted before the signature is checked, like a code.
 	if !s.guard.attempt(r.Context(), clientIP(r), o.guardKey(), "second factor") {
-		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts; try again later", "")
+		// The code page ends the half-finished sign-in when the guard
+		// closes; the key must not leave it open either.
+		s.endPendingLogin(w, r, o)
+		apiError(w, http.StatusTooManyRequests, "rate_limited", "too many failed attempts; sign in again", "")
 		return
 	}
 	f, err := s.assertKey(r, o, in.Assertion, "get")

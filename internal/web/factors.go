@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
@@ -119,6 +120,25 @@ func factorKindWord(kind string) string {
 		return "security key"
 	}
 	return "authenticator app"
+}
+
+// factorErrText is what the person reads when a change of the second
+// factors did not go through. Only the messages this package writes itself
+// are shown; anything else (a database error, say) is logged and answered
+// with one sentence, so no raw error text reaches the page (the HostZit
+// routine's fifth point, 2026-12-28).
+func (s *Server) factorErrText(err error) string {
+	switch {
+	case errors.Is(err, store.ErrLastFactor), errors.Is(err, store.ErrTooManyFactors),
+		errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrConflict):
+		return storeErr(err)
+	}
+	var say store.FactorMessage
+	if errors.As(err, &say) {
+		return say.Error()
+	}
+	s.log.Error("a change of the second factors failed", "err", err)
+	return "The change could not be saved. Try again."
 }
 
 // factorID reads the {fid} of a route.

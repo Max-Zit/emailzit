@@ -57,7 +57,7 @@ func startSubmit(ctx context.Context, st *store.Store, srv *web.Server, log *slo
 	}
 	ss := &submit.Server{Store: st, Log: log, PeerUID: mailhelper.PeerUID,
 		Dial:     postfixDial,
-		Hostname: func(ctx context.Context) string { return srv.MailConfig(ctx).Hostname },
+		Hostname: mailHost(srv),
 		MaxBytes: func(ctx context.Context) int64 { return int64(srv.MailConfig(ctx).MaxMessageMB) << 20 },
 		Blocked: func(uid int, reason string) {
 			_ = st.Audit(context.Background(), "-", "local", "web.send.blocked", fmt.Sprintf("webuid:%d", uid), "mail from the hosting account blocked automatically: "+reason)
@@ -76,12 +76,7 @@ func startSubmit(ctx context.Context, st *store.Store, srv *web.Server, log *slo
 func systemMailer(srv *web.Server) web.SystemMailer {
 	return func(ctx context.Context, domain string, to []string, subject, body string) error {
 		dial := postfixDial
-		host := srv.MailConfig(ctx).Hostname
-		if host == "" {
-			h, _ := os.Hostname()
-			host = strings.ToLower(h)
-		}
-		return submit.SendAs(ctx, dial, host, domain, to, subject, body)
+		return submit.SendAs(ctx, dial, mailHost(srv)(ctx), domain, to, subject, body)
 	}
 }
 
@@ -89,4 +84,21 @@ func systemMailer(srv *web.Server) web.SystemMailer {
 func postfixDial(ctx context.Context) (net.Conn, error) {
 	var d net.Dialer
 	return d.DialContext(ctx, "unix", submit.PostfixService)
+}
+
+// mailHost is the name this server says in EHLO and in a Message-ID. The
+// setting is what counts, but it is empty until an administrator sets it -
+// and an empty EHLO is a syntax error, so every message through the submit
+// socket failed with "Syntax: EHLO hostname" until then. Found on the lab
+// server on 2026-12-29 while proving the auto-reply of a switched-off
+// mailbox; systemMailer already had this fallback, the socket and the
+// relay did not.
+func mailHost(srv *web.Server) func(context.Context) string {
+	return func(ctx context.Context) string {
+		if h := srv.MailConfig(ctx).Hostname; h != "" {
+			return h
+		}
+		h, _ := os.Hostname()
+		return strings.ToLower(h)
+	}
 }

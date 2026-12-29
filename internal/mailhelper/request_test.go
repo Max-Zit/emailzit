@@ -1,6 +1,10 @@
 package mailhelper
 
-import "testing"
+import (
+	"errors"
+	"fmt"
+	"testing"
+)
 
 // The helper checks every request before it runs as root. A ban needs a real
 // address; 0 minutes lifts the block, "all" lifts every block.
@@ -120,5 +124,30 @@ func TestARestoreRequestIsCheckedBeforeAnythingIsWritten(t *testing.T) {
 	r.Folder = ""
 	if err := r.Validate(); err != nil {
 		t.Errorf("the INBOX alone was refused: %v", err)
+	}
+}
+
+// TestAnUnknownActionIsRecognised: the helper's answer crosses a socket as
+// text, so the panel can only match on the wording. It matters: a helper
+// that does not know an action is an update in progress (the new panel
+// against the old helper for a few seconds), and the panel must not wake
+// the administrators for it. If the wording ever changes, this fails.
+func TestAnUnknownActionIsRecognised(t *testing.T) {
+	err := (&Request{Action: "no-such-thing"}).Validate()
+	if err == nil {
+		t.Fatal("an action that does not exist was accepted")
+	}
+	if !IsUnknownAction(err) {
+		t.Errorf("Validate's answer is not recognised: %v", err)
+	}
+	// The way it really arrives: wrapped by the client the way CallData
+	// wraps it, after a round trip through the JSON reply.
+	wrapped := fmt.Errorf("mail helper: %s", err.Error())
+	if !IsUnknownAction(wrapped) {
+		t.Errorf("the answer as the panel sees it is not recognised: %v", wrapped)
+	}
+	// And an ordinary refusal is NOT mistaken for it.
+	if IsUnknownAction(errors.New("mail helper: the spam settings could not be written")) {
+		t.Error("an ordinary refusal was taken for an unknown action")
 	}
 }

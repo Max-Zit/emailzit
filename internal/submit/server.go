@@ -178,7 +178,27 @@ func (s *Server) process(ctx context.Context, uid int, req Request, raw []byte) 
 		}
 		l = ml
 		if l.Blocked {
-			return "", refuse("sending from this mailbox is blocked; contact your provider")
+			// One exception, and only one: an AUTOMATIC reply out of a
+			// mailbox whose only trouble is that it is switched off.
+			//
+			// Switching a mailbox off is exactly what happens when
+			// somebody leaves, and an out-of-office reply on that address
+			// is then the whole point - 0.20 made it possible to set one,
+			// and the lab showed the reply was blocked here, which would
+			// have shipped a feature that looks like it works and sends
+			// nothing. A staff block (send_blocked) and a customer who is
+			// suspended or terminated still stop everything.
+			//
+			// Nothing a person writes can come this way: only Dovecot's
+			// own delivery runs as the mailbox's user and can reach this
+			// socket, a mail program sends over 587 with an app password,
+			// and a switched-off mailbox cannot sign in there at all. The
+			// sending limits of the mailbox still apply below, so a reply
+			// loop is stopped like any other mail.
+			if !l.OnlyDisabled || !autoReplied(p.data) {
+				return "", refuse("sending from this mailbox is blocked; contact your provider")
+			}
+			s.Log.Info("submit: an automatic reply of a switched-off mailbox is let out", "from", p.from, "recipients", len(p.rcpts))
 		}
 	}
 	sender := p.from

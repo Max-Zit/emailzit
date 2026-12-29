@@ -813,3 +813,42 @@ func TestTheAutoReplyOfASwitchedOffMailbox(t *testing.T) {
 		t.Errorf("the script has no vacation reply: %q", sc)
 	}
 }
+
+// TestTheRestoreRightBelongsToNoOtherRight: mailboxes:restore is off
+// until an administrator ticks it and is part of no other permission -
+// not of mailboxes:write, not of mailboxes:offboard, not of the wide
+// customers:write. It can bring back mail somebody deleted on purpose,
+// and the listing hands the caller the FOLDER NAMES of a mailbox, which
+// no other right does. A token that has everything else must be refused.
+func TestTheRestoreRightBelongsToNoOtherRight(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	h := s.Handler()
+	_, _, m, _ := writeFixture(t, s, st)
+	everythingElse := []string{store.ScopeRead, store.ScopeCustomersRead, store.ScopeCustomersWrite,
+		store.ScopeCustomersSuspend, store.ScopeSSO, store.ScopeUsage, store.ScopeMailboxesWrite,
+		store.ScopeMailboxesOffboard, store.ScopeAuditRead}
+	tok, _, err := st.CreateAPIToken(ctx, "all-but-restore", everythingElse, nil, 0, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/api/v1/mailboxes/" + m.ID + "/backups", ""},
+		{"POST", "/api/v1/mailboxes/" + m.ID + "/restore", `{"backup":"20261229-010000"}`},
+	} {
+		code, body := call(t, h, c.method, c.path, tok, c.body, key("r-"+c.method)...)
+		if code != http.StatusForbidden {
+			t.Errorf("%s %s with every other right: %d, want 403 (%v)", c.method, c.path, code, body)
+		}
+	}
+	// And with the right, it is no longer the permission that stands in
+	// the way: this server keeps no nightly copy, so it says so.
+	ok, _, err := st.CreateAPIToken(ctx, "with-restore", append(everythingElse, store.ScopeMailboxesRestore), nil, 0, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := call(t, h, "GET", "/api/v1/mailboxes/"+m.ID+"/backups", ok, "")
+	if code == http.StatusForbidden {
+		t.Error("the right was ticked and the call is still refused")
+	}
+}

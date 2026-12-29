@@ -52,6 +52,17 @@ const savedNotApplied = "Saved here, but the mail server did not take the change
 // will show it otherwise. what is a short description ("spam scripts"),
 // object the thing it is about ("mailbox:ana@example.com").
 func (s *Server) mailStepFailed(ctx context.Context, what, object string, err error) {
+	// A helper that does not know the action at all is an UPDATE in
+	// progress, not a mail system that refused anything: for a few seconds
+	// the new panel runs against the old helper, and it heals as soon as
+	// that helper restarts. Seen for real on the lab upgrade to 0.20.0,
+	// where the new "sieve" action cost the administrators a notice saying
+	// nothing had been written. It is logged and nobody is woken.
+	if mailhelper.IsUnknownAction(err) {
+		s.log.Warn("the mail helper is older than the panel and does not know this step yet; it is done again at the next apply",
+			"step", what, "object", object, "err", err)
+		return
+	}
 	s.log.Error("the mail server refused a step", "step", what, "object", object, "err", err)
 	s.notifyAdmins(ctx, "mail-step-"+what,
 		"a change was not written to the mail system",

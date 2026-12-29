@@ -231,3 +231,23 @@ func trim(s string) string {
 	}
 	return s
 }
+
+// autoReplied reports whether the message says it is an automatic reply
+// (RFC 3834 Auto-Submitted, which Dovecot's vacation sets to
+// "auto-replied"). Only the header is read, and "no" - what an ordinary
+// message carries when it carries the field at all - does not count.
+func autoReplied(data []byte) bool {
+	head, _, _ := bytes.Cut(data, []byte("\n\n"))
+	for _, line := range strings.SplitAfter(string(head), "\n") {
+		name, v, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Auto-Submitted") {
+			continue
+		}
+		// The value may carry parameters: "auto-replied; owner-email=…".
+		v, _, _ = strings.Cut(v, ";")
+		if v = strings.ToLower(strings.TrimSpace(v)); v != "" && v != "no" {
+			return true
+		}
+	}
+	return false
+}

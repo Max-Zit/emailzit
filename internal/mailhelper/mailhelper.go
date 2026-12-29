@@ -297,8 +297,19 @@ func (r *Request) Validate() error {
 		}
 		return nil
 	}
-	return fmt.Errorf("unknown action %q", r.Action)
+	return fmt.Errorf("%w %q", ErrUnknownAction, r.Action)
 }
+
+// ErrUnknownAction is the answer of a helper that does not know an action
+// at all. It is an error of its own because of what it means in practice:
+// during an update the NEW panel runs for a few seconds against the OLD
+// helper and asks it for an action that version never had. That is not a
+// mail system refusing a change - it heals the moment the helper restarts,
+// and it happened for real on the lab upgrade to 0.20.0 (the new "sieve"
+// action), where it cost the administrators a notice that said nothing had
+// been written. So the panel logs it and leaves them alone
+// (helperorder.go).
+var ErrUnknownAction = errors.New("unknown action")
 
 // Client talks to the helper (used by the panel).
 type Client struct {
@@ -477,4 +488,13 @@ type ApplyResult struct {
 // a caller can leave out a request the helper would refuse anyway.
 func ValidLocalPart(local string) bool {
 	return len(local) <= 64 && localRE.MatchString(local)
+}
+
+// IsUnknownAction reports whether the helper answered that it does not
+// know the action. The answer crosses the socket as text, so this is a
+// string check by necessity: ErrUnknownAction's own wording is the
+// contract between the two sides, and TestAnUnknownActionIsRecognised
+// holds them together.
+func IsUnknownAction(err error) bool {
+	return err != nil && strings.Contains(err.Error(), ErrUnknownAction.Error())
 }

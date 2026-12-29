@@ -96,7 +96,7 @@ func (p *relayPort) open(ctx context.Context, st *store.Store, srv *web.Server, 
 	}}
 	cfg := tlsutil.ServerConfig(cert)
 	rs := &submit.RelayServer{Store: st, Log: log, TLS: cfg,
-		Hostname: func(ctx context.Context) string { return srv.MailConfig(ctx).Hostname },
+		Hostname: mailHost(srv),
 		MaxBytes: func(ctx context.Context) int64 { return int64(srv.MailConfig(ctx).MaxMessageMB) << 20 },
 		Dial:     postfixDial,
 		Hosted:   srv.HostedDomain,

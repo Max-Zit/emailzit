@@ -245,7 +245,7 @@ func (s *Server) do(ctx context.Context, r Request) error {
 	case ActionKick:
 		return s.kick(ctx, r)
 	}
-	return errors.New("unknown action")
+	return ErrUnknownAction
 }
 
 // ---- configuration

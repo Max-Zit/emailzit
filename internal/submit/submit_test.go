@@ -66,6 +66,8 @@ type fakeStore struct {
 	sent    int
 	refused int
 	blocked bool
+	// disabled: the mailbox is switched off and nothing else is wrong.
+	disabled bool
 }
 
 func (f *fakeStore) WebSendLimits(ctx context.Context, uid int) (*store.SendLimits, error) {
@@ -274,7 +276,8 @@ func (f *fakeStore) SendLimitsFor(_ context.Context, address string) (*store.Sen
 	}
 	l := f.l
 	l.MailboxID, l.WebUID = "mb-ana", 0
-	l.SentHour, l.SentDay, l.CustomerHour, l.Blocked = f.sent, f.sent, f.sent, f.blocked
+	l.SentHour, l.SentDay, l.CustomerHour, l.Blocked = f.sent, f.sent, f.sent, f.blocked || f.disabled
+	l.OnlyDisabled = f.disabled && !f.blocked
 	return &l, nil
 }
 
@@ -397,5 +400,54 @@ func TestWebAliasAloneOverALimit(t *testing.T) {
 	}
 	if f.refused != 0 || f.blocked {
 		t.Fatalf("counted as abuse: %d, blocked %v", f.refused, f.blocked)
+	}
+}
+
+// TestTheAutoReplyOfASwitchedOffMailboxStillGoesOut: 0.20 made it
+// possible to SET an auto-reply on a mailbox that is switched off, which
+// is the case it exists for - the person has left and the address should
+// say so. The lab then showed the reply was refused right here
+// ("sending from this mailbox is blocked"), so the feature would have
+// looked like it worked and sent nothing. An AUTOMATIC reply is let out
+// when the only trouble is that the mailbox is off; a person's mail from
+// the same mailbox is not, and a staff block or a customer who is no
+// longer active still stops everything.
+func TestTheAutoReplyOfASwitchedOffMailboxStillGoesOut(t *testing.T) {
+	ctx := context.Background()
+	uid := 2000001
+	newServer := func(f *fakeStore, got chan string) *Server {
+		return &Server{Store: f, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			PeerUID:  func(net.Conn) (int, error) { return uid, nil },
+			Dial:     fakePostfix(got),
+			Hostname: func(context.Context) string { return "mail.acme.test" },
+			MaxBytes: func(context.Context) int64 { return 100000 },
+			Blocked:  func(int, string) {}}
+	}
+	limits := store.SendLimits{CustomerID: "c", PerHour: 10, PerDay: 100, CustomerPerHour: 100, RcptPerMsg: 3}
+	const auto = "From: ana@acme.test\nTo: somebody@x.test\nSubject: Ana has left\nAuto-Submitted: auto-replied\n\nshe no longer works here\n.\n"
+	const byHand = "From: ana@acme.test\nTo: somebody@x.test\nSubject: hello\n\nwritten by a person\n.\n"
+
+	// switched off, nothing else: the automatic reply goes out
+	off := &fakeStore{l: limits, disabled: true}
+	if _, err := newServer(off, make(chan string, 10)).process(ctx, uid, Request{Extract: true}, []byte(auto)); err != nil {
+		t.Errorf("the automatic reply of a switched-off mailbox was refused: %v", err)
+	}
+	// the same mailbox, a message that is not an automatic reply: refused
+	off2 := &fakeStore{l: limits, disabled: true}
+	if _, err := newServer(off2, make(chan string, 10)).process(ctx, uid, Request{Extract: true}, []byte(byHand)); err == nil {
+		t.Error("a message that is not an automatic reply went out of a switched-off mailbox")
+	} else if !strings.Contains(err.Error(), "blocked") {
+		t.Errorf("the refusal reads: %v", err)
+	}
+	// "Auto-Submitted: no" is what an ordinary message carries: not a reply
+	plainWithField := strings.Replace(auto, "auto-replied", "no", 1)
+	off3 := &fakeStore{l: limits, disabled: true}
+	if _, err := newServer(off3, make(chan string, 10)).process(ctx, uid, Request{Extract: true}, []byte(plainWithField)); err == nil {
+		t.Error("Auto-Submitted: no was taken for an automatic reply")
+	}
+	// a staff block stops the automatic reply too
+	hard := &fakeStore{l: limits, disabled: true, blocked: true}
+	if _, err := newServer(hard, make(chan string, 10)).process(ctx, uid, Request{Extract: true}, []byte(auto)); err == nil {
+		t.Error("a mailbox blocked by staff still sent its automatic reply")
 	}
 }

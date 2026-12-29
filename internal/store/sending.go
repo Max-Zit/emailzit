@@ -15,10 +15,17 @@ import (
 
 // SendLimits are the limits that apply to one mailbox right now.
 type SendLimits struct {
-	MailboxID       string
-	WebUID          int // mail from a website (emailzit-sendmail) instead of a mailbox
-	CustomerID      string
-	Blocked         bool
+	MailboxID  string
+	WebUID     int // mail from a website (emailzit-sendmail) instead of a mailbox
+	CustomerID string
+	Blocked    bool
+	// OnlyDisabled: the one reason Blocked is set is that the MAILBOX is
+	// switched off - the customer is active and no staff block is on it.
+	// An automatic reply may still go out then (submit/server.go): a
+	// mailbox is switched off exactly when its address is supposed to say
+	// "this person has left", and a reply that never leaves makes the
+	// whole auto-reply a promise the server does not keep.
+	OnlyDisabled    bool
 	PerHour         int // recipients per hour (mailbox)
 	PerDay          int
 	CustomerPerHour int
@@ -35,6 +42,7 @@ type SendLimits struct {
 func (s *Store) SendLimitsFor(ctx context.Context, address string) (*SendLimits, error) {
 	l := &SendLimits{}
 	err := s.db.QueryRow(ctx, `SELECT m.id, m.customer_id, m.send_blocked OR c.status <> 'active' OR m.disabled,
+			(m.disabled AND NOT m.send_blocked AND c.status = 'active'),
 			COALESCE(m.send_per_hour, mp.send_per_hour), COALESCE(m.send_per_day, mp.send_per_day), p.customer_per_hour, p.rcpt_per_msg,
 			(SELECT COALESCE(sum(rcpts), 0) FROM send_log l WHERE l.mailbox_id = m.id AND l.at > now() - interval '1 hour'),
 			(SELECT COALESCE(sum(rcpts), 0) FROM send_log l WHERE l.mailbox_id = m.id AND l.at > now() - interval '1 day'),
@@ -42,7 +50,7 @@ func (s *Store) SendLimitsFor(ctx context.Context, address string) (*SendLimits,
 		FROM mailboxes m JOIN customers c ON c.id = m.customer_id JOIN packages p ON p.id = c.package_id
 			JOIN packages mp ON mp.id = m.package_id
 		WHERE m.address = $1`, strings.ToLower(address)).
-		Scan(&l.MailboxID, &l.CustomerID, &l.Blocked, &l.PerHour, &l.PerDay, &l.CustomerPerHour, &l.RcptPerMsg, &l.SentHour, &l.SentDay, &l.CustomerHour)
+		Scan(&l.MailboxID, &l.CustomerID, &l.Blocked, &l.OnlyDisabled, &l.PerHour, &l.PerDay, &l.CustomerPerHour, &l.RcptPerMsg, &l.SentHour, &l.SentDay, &l.CustomerHour)
 	if err != nil {
 		return nil, notFound(err)
 	}

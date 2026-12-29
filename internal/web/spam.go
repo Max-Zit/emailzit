@@ -56,6 +56,38 @@ func (h *HelperMail) Spam(ctx context.Context, customerID, address string) error
 	return h.C.Call(ctx, req)
 }
 
+// Sieve writes the personal scripts through the helper.
+func (h *HelperMail) Sieve(ctx context.Context, customerID, address string) error {
+	req := mailhelper.Request{Action: mailhelper.ActionSieve, Customer: customerID}
+	if address != "" {
+		req.Local, req.Domain, _ = cutAt(address)
+	}
+	return h.C.Call(ctx, req)
+}
+
+// syncSieve asks the helper to write the personal script (filters and
+// auto-reply) of one mailbox when address is set, of a customer's when
+// only customerID is, of every mailbox when both are empty. Like the spam
+// scripts, the settings are already in the database when this runs, so a
+// refusal is errSavedNotApplied (helperorder.go).
+func (s *Server) syncSieve(ctx context.Context, customerID, address string) error {
+	if s.Mail == nil {
+		return nil
+	}
+	if err := s.Mail.Sieve(ctx, customerID, address); err != nil {
+		object := "customer:" + customerID
+		switch {
+		case address != "":
+			object = "mailbox:" + address
+		case customerID == "":
+			object = "every mailbox of this server"
+		}
+		s.mailStepFailed(ctx, "filters and auto-reply", object, err)
+		return errSavedNotApplied
+	}
+	return nil
+}
+
 // saveMailboxSpam reads the form and stores a mailbox's settings.
 func (s *Server) saveMailboxSpam(r *http.Request, sc store.Scope, m *store.Mailbox) error {
 	level := r.FormValue("spam_level")

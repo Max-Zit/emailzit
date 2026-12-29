@@ -155,6 +155,17 @@ func (s *Server) handle(ctx context.Context, c *net.UnixConn) {
 		}
 		reply(err, res)
 		return
+	case ActionRestore:
+		_ = c.SetDeadline(time.Now().Add(ExportTimeout))
+		res, err := s.restoreMail(ctx, req)
+		if err != nil {
+			s.Log.Error("mail helper: restore failed", "mailbox", req.Local+"@"+req.Domain, "err", err)
+		} else {
+			s.Log.Info("mail helper: restore", "by", req.By, "mailbox", req.Local+"@"+req.Domain,
+				"folder", res.Folder, "files", res.Files, "bytes", res.Bytes)
+		}
+		reply(err, res)
+		return
 	case ActionStatus:
 		reply(nil, s.status(ctx))
 		return
@@ -223,6 +234,8 @@ func (s *Server) do(ctx context.Context, r Request) error {
 		return s.installCert(ctx, r)
 	case ActionSpam:
 		return s.writeSpam(ctx, r)
+	case ActionSieve:
+		return s.writeSieve(ctx, r)
 	case ActionNotice:
 		return s.notice(ctx, r)
 	case ActionExpunge:

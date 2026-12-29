@@ -100,9 +100,15 @@ func TestConnectPageNeedsBounceAndSession(t *testing.T) {
 		t.Error("the strict-cookie page already asks for a decision")
 	}
 	for _, line := range strings.Split(body, "\n") {
-		if strings.Contains(line, "Office") && !strings.Contains(line, "href=") {
+		// The address it opens again carries the request, in the link and
+		// in the meta refresh that connect-v1.md 2.2 asks for; nothing of
+		// it is RENDERED anywhere else.
+		if strings.Contains(line, "Office") && !strings.Contains(line, "href=") && !strings.Contains(line, "http-equiv=\"refresh\"") {
 			t.Errorf("the strict-cookie page shows text of the request: %q", line)
 		}
+	}
+	if !strings.Contains(body, `http-equiv="refresh"`) {
+		t.Error("the strict-cookie page has no meta refresh (connect-v1.md 2.2)")
 	}
 	if !strings.Contains(body, "b=1") {
 		t.Error("the strict-cookie page does not open the page again")
@@ -388,16 +394,8 @@ func TestConnectFirstConnectionThroughThePage(t *testing.T) {
 	redirect := "https://fullzit.example.com/connect/callback"
 	q := connectQuery(redirect)
 	q.Set("b", "1")
-	resp, err := cl.Get(srv.URL + connectPath + "?" + q.Encode())
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("the Allow page: %d", resp.StatusCode)
-	}
-	m := regexp.MustCompile(`name="req" value="([^"]+)"`).FindStringSubmatch(string(body))
+	body := connectAllowPage(t, cl, srv.URL, q)
+	m := regexp.MustCompile(`name="req" value="([^"]+)"`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatal("the Allow page carries no request id")
 	}
@@ -555,11 +553,26 @@ const connectPW = "correct horse battery staple"
 
 // connectPage opens the Allow page and returns it with its request id
 // ("" when it has no form).
-func connectPage(t *testing.T, cl *http.Client, base, redirect string) (string, string) {
+// connectAllowPage opens the page the way a browser does: the checked
+// request is saved and the browser is sent to the clean address, which
+// carries nothing but the id. It insists on exactly that, because the
+// whole point of not printing the address of an unknown console is lost
+// if the administrator can read it out of the address bar (0.20, F3).
+func connectAllowPage(t *testing.T, cl *http.Client, base string, q url.Values) string {
 	t.Helper()
-	q := connectQuery(redirect)
-	q.Set("b", "1")
 	resp, err := cl.Get(base + connectPath + "?" + q.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("the checked request was not saved and sent on: %d", resp.StatusCode)
+	}
+	loc := resp.Header.Get("Location")
+	if strings.Contains(loc, "redirect_uri") || strings.Contains(loc, "://") {
+		t.Fatalf("the clean address still carries what the console sent: %q", loc)
+	}
+	resp, err = cl.Get(base + loc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,6 +581,14 @@ func connectPage(t *testing.T, cl *http.Client, base, redirect string) (string, 
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("the Allow page: %d", resp.StatusCode)
 	}
+	return string(b)
+}
+
+func connectPage(t *testing.T, cl *http.Client, base, redirect string) (string, string) {
+	t.Helper()
+	q := connectQuery(redirect)
+	q.Set("b", "1")
+	b := connectAllowPage(t, cl, base, q)
 	id := ""
 	if m := regexp.MustCompile(`name="req" value="([^"]+)"`).FindStringSubmatch(string(b)); m != nil {
 		id = m[1]
@@ -772,6 +793,71 @@ func TestConnectCompanySessionMarked(t *testing.T) {
 		}
 		if via != store.ViaCompany {
 			t.Errorf("amr %v: the %s session is marked %q, want %q", amr, stage, via, store.ViaCompany)
+		}
+	}
+}
+
+// TestConnectAnUnknownConsoleKeepsItsAddressOffThePage: the Allow page of
+// a console this panel has never seen must not print the address the link
+// claims. Until 0.19 it stood in bold right above the field whose own
+// hint says to type the address "as YOU know it, not as the link claims",
+// so it could simply be copied down and the one check that catches a link
+// somebody was sent was worth nothing. A known console still shows its
+// address: there the panel, not the link, is the source.
+func TestConnectAnUnknownConsoleKeepsItsAddressOffThePage(t *testing.T) {
+	ctx := context.Background()
+	_, st, srv, cl, uid := connectSignedIn(t)
+	const stranger = "https://stranger.example.com/connect/callback"
+	page, id := connectPage(t, cl, srv.URL, stranger)
+	if id == "" {
+		t.Fatal("no form on the page of an unknown console")
+	}
+	if strings.Contains(page, "stranger.example.com") {
+		t.Error("the page of an unknown console prints the address the link claims")
+	}
+	if !strings.Contains(page, "never seen it before") {
+		t.Error("the page does not say that the console is unknown")
+	}
+	// A known console: the address comes from this panel's own record, so
+	// it is shown and filled in.
+	const known = "https://fullzit.example.com/connect/callback"
+	if err := st.SaveConnectClient(ctx, &store.ConnectClient{Client: "fullzit", Name: "Office",
+		Origin: "https://fullzit.example.com", RedirectURI: known, Address: "127.0.0.1",
+		Access: store.ConnectRead, ApproverID: uid}); err != nil {
+		t.Fatal(err)
+	}
+	if page, _ = connectPage(t, cl, srv.URL, known); !strings.Contains(page, "fullzit.example.com") {
+		t.Error("the address of a console this panel knows is not shown")
+	}
+}
+
+// TestConnectASavedRequestIsOnlyItsOwnAdministrators: the clean address
+// carries an id, so the id must give nothing away - another administrator
+// and a made-up id get the same answer.
+func TestConnectASavedRequestIsOnlyItsOwnAdministrators(t *testing.T) {
+	ctx := context.Background()
+	_, st, srv, cl, _ := connectSignedIn(t)
+	_, id := connectPage(t, cl, srv.URL, "https://stranger.example.com/connect/callback")
+	if id == "" {
+		t.Fatal("no request id")
+	}
+	if _, err := st.CreateUser(ctx, store.NewUser{Username: "other", Password: connectPW, Role: store.RoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	jar, _ := cookiejar.New(nil)
+	other := &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if loc := post(t, other, srv.URL, "/login", url.Values{"username": {"other"}, "password": {connectPW}}); loc != "/" {
+		t.Fatalf("the second administrator signed in to %q", loc)
+	}
+	for _, try := range []string{id, "made-up"} {
+		resp, err := other.Get(srv.URL + connectPath + "?req=" + url.QueryEscape(try))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound || strings.Contains(string(b), "stranger.example.com") {
+			t.Errorf("req=%s for another administrator: %d", try, resp.StatusCode)
 		}
 	}
 }

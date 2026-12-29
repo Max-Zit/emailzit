@@ -214,6 +214,14 @@ func (s *Server) backupCustomerMail(ctx context.Context, b BackupSettings, pass 
 	if err := backup.UploadSFTP(ctx, sftp, name, mailBackupPrefix+c.ID+"-", max(b.Mail.Keep, 1), pr); err != nil {
 		return 0, err
 	}
+	// The index beside it (0.20): which folders each mailbox had and how
+	// much is in them, so a restore can offer a choice without reading
+	// the whole copy back. It is read off the LOCAL export, which is
+	// still here, and sealed like the copy because folder names say
+	// plenty. A failure here costs the choice, never the backup.
+	if err := s.uploadMailIndex(ctx, sftp, local, name, pass); err != nil {
+		s.log.Warn("the index of the nightly mail copy was not written", "customer", c.ID, "err", err)
+	}
 	// The copy on the target is sealed; the one here is the mail of every
 	// mailbox of the customer in plain text, readable by the panel user,
 	// and nobody asked for it — the nightly run made it only to upload it.
@@ -224,6 +232,38 @@ func (s *Server) backupCustomerMail(ctx context.Context, b BackupSettings, pass 
 		s.log.Warn("the nightly mail export could not be removed after the upload", "customer", c.ID, "err", err)
 	}
 	return res.Size, nil
+}
+
+// uploadMailIndex counts the local export and puts the sealed index next
+// to the copy on the target.
+func (s *Server) uploadMailIndex(ctx context.Context, sftp backup.SFTP, local, name, pass string) error {
+	f, err := os.Open(local) // #nosec G304 -- our own folder, name from the helper
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	ix, err := buildMailIndex(f, s.now())
+	if err != nil {
+		return err
+	}
+	raw, err := ix.bytes()
+	if err != nil {
+		return err
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		w, err := backup.Seal(pw, pass)
+		if err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		if _, err := w.Write(raw); err != nil {
+			pw.CloseWithError(err)
+			return
+		}
+		pw.CloseWithError(w.Close())
+	}()
+	return backup.UploadPlainSFTP(ctx, sftp, name+indexSuffix, pr)
 }
 
 // backupPassphrase opens the sealed passphrase of the backups.

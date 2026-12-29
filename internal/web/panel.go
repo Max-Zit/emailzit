@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -875,6 +876,10 @@ type mailboxData struct {
 	Shared   []store.Share
 	Received []store.Share
 	Others   []*store.Mailbox
+	// AutoReply is what the mailbox answers automatically (0.20: staff can
+	// set it too, which matters for a mailbox that is switched off and
+	// whose owner can no longer sign in to set one).
+	AutoReply sieve.AutoReply
 }
 
 func (s *Server) loadMailbox(w http.ResponseWriter, r *http.Request) *store.Mailbox {
@@ -902,6 +907,12 @@ func (s *Server) handleMailbox(w http.ResponseWriter, r *http.Request) {
 				d.Spam = newSpamForm("/mailboxes/"+m.ID+"/spam", sp)
 			}
 			d.Shared, d.Received, _ = s.store.SharesOf(r.Context(), sc, m.ID)
+			if raw, serr := s.store.MailboxSieve(r.Context(), m.ID); serr == nil && len(raw) > 0 {
+				var st sieve.Settings
+				if json.Unmarshal(raw, &st) == nil {
+					d.AutoReply = st.AutoReply
+				}
+			}
 			if list, lerr := s.store.Mailboxes(r.Context(), sc, store.MailboxFilter{CustomerID: m.CustomerID, Limit: 200}); lerr == nil {
 				for _, o := range list {
 					if o.ID != m.ID {

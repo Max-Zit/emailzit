@@ -1538,7 +1538,7 @@ func (s *Store) GrantMailRoles(ctx context.Context) error {
 	grants := map[string][]string{
 		"postfix": {`GRANT SELECT ON mta_domains, mta_mailboxes, mta_aliases, mta_sender_logins, mta_transport, mta_sender_transport TO postfix`},
 		"dovecot": {`GRANT SELECT ON mda_users, mda_logins TO dovecot`},
-		"root": {`GRANT SELECT ON mda_users, mda_spam, customers, mta_domains TO root`, `GRANT SELECT (id, address) ON mailboxes TO root`,
+		"root": {`GRANT SELECT ON mda_users, mda_spam, mda_sieve, customers, mta_domains TO root`, `GRANT SELECT (id, address) ON mailboxes TO root`,
 			`GRANT UPDATE (used_bytes, used_at) ON mailboxes TO root`, `GRANT SELECT ON settings TO root`, `GRANT SELECT (name) ON domains TO root`,
 			`GRANT INSERT, DELETE ON mail_log TO root`, `GRANT USAGE ON SEQUENCE mail_log_id_seq TO root`},
 	}

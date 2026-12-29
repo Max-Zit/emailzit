@@ -39,6 +39,7 @@ const (
 	ActionQueue    = "queue"    // list the mail queue, or hold / release / delete / flush messages
 	ActionCert     = "cert"     // install a certificate for the mail services
 	ActionSpam     = "spam"     // write the spam scripts of all mailboxes, a customer's or one mailbox
+	ActionSieve    = "sieve"    // write the personal script (filters, auto-reply) of all, a customer's or one mailbox
 	ActionExport   = "export"   // pack a customer's mail and settings for BackupZit or a move
 	ActionStatus   = "status"   // health of the mail system (WatchZit)
 	ActionImport   = "import"   // write the mail of an uploaded archive into the customer's mailboxes
@@ -46,6 +47,7 @@ const (
 	ActionExpunge  = "expunge"  // delete old mail out of Junk and Trash
 	ActionKick     = "kick"     // cut the open IMAP/POP3 connections of a mailbox
 	ActionShare    = "share"    // rights of a folder for another mailbox of the customer
+	ActionRestore  = "restore"  // copy mail of one mailbox out of a nightly archive into a new folder
 	ActionNotices  = "notices"  // hand over (and forget) the notices of what the helper did on its own
 	ActionPing     = "ping"
 )
@@ -108,7 +110,11 @@ type Request struct {
 	Subject string `json:"subject,omitempty"`
 	Body    string `json:"body,omitempty"`
 	// export: file name (time) and the manifest of the customer's settings
-	Name     string `json:"name,omitempty"`
+	Name string `json:"name,omitempty"`
+	// restore: the folder to bring back ("*" the whole mailbox, "" the
+	// INBOX alone) and the NEW folder it lands in. Into is built by the
+	// panel and never comes from the archive.
+	Into     string `json:"into,omitempty"`
 	Format   string `json:"format,omitempty"` // import: emailzit or cpanel
 	Manifest string `json:"manifest,omitempty"`
 	// who asked (for the helper's log)
@@ -235,12 +241,34 @@ func (r *Request) Validate() error {
 			return errors.New("invalid import")
 		}
 		return nil
+	case ActionRestore:
+		if !uuidRE.MatchString(r.Customer) || !exportNameRE.MatchString(r.Name) {
+			return errors.New("invalid restore")
+		}
+		if !domainRE.MatchString(r.Domain) || !localRE.MatchString(r.Local) {
+			return errors.New("invalid mailbox")
+		}
+		// Into becomes a directory name in the Maildir. A dot is the
+		// separator of Maildir++, so a dot in the name would make a
+		// folder somewhere else in the tree; a slash would leave the
+		// mailbox altogether.
+		if r.Into == "" || len(r.Into) > 80 || strings.ContainsAny(r.Into, "./\\\r\n\x00\"'") {
+			return errors.New("invalid folder name")
+		}
+		// The folder asked for: "*" everything, "" the INBOX, otherwise
+		// one Maildir++ name, which may itself be nested (A.B).
+		if r.Folder != "*" && r.Folder != "" {
+			if len(r.Folder) > 200 || strings.ContainsAny(r.Folder, "/\\\r\n\x00\"'") || strings.HasPrefix(r.Folder, ".") {
+				return errors.New("invalid folder")
+			}
+		}
+		return nil
 	case ActionExport:
 		if !uuidRE.MatchString(r.Customer) || !exportNameRE.MatchString(r.Name) || len(r.Manifest) > 4<<20 || !json.Valid([]byte(r.Manifest)) {
 			return errors.New("invalid export")
 		}
 		return nil
-	case ActionSpam:
+	case ActionSpam, ActionSieve:
 		if r.Customer != "" && !uuidRE.MatchString(r.Customer) {
 			return errors.New("invalid customer")
 		}
@@ -338,7 +366,7 @@ func (c *Client) CallData(ctx context.Context, req Request, v any) error {
 	}
 	defer conn.Close()
 	wait := 2 * time.Minute
-	if req.Action == ActionExport || req.Action == ActionImport {
+	if req.Action == ActionExport || req.Action == ActionImport || req.Action == ActionRestore {
 		wait = ExportTimeout
 	}
 	_ = conn.SetDeadline(time.Now().Add(wait))
@@ -401,6 +429,12 @@ type Status struct {
 // ImportDir is where uploaded archives wait (in the panel's data directory).
 const ImportDir = "/var/lib/emailzit/imports"
 
+// RestoreDir is where the panel puts the unsealed copy a restore reads
+// (in the panel's data directory). It is NOT ImportDir: an archive there
+// is offered for import on the customer page, and this one is nobody's to
+// import.
+const RestoreDir = "/var/lib/emailzit/restores"
+
 // ImportResult describes what an import wrote.
 type ImportResult struct {
 	Files            int      `json:"files"`
@@ -408,6 +442,14 @@ type ImportResult struct {
 	Existing         int      `json:"existing"` // already there, left alone
 	Mailboxes        []string `json:"mailboxes"`
 	UnknownMailboxes []string `json:"unknown_mailboxes,omitempty"`
+}
+
+// RestoreResult describes what a restore wrote (0.20).
+type RestoreResult struct {
+	Files   int    `json:"files"`
+	Bytes   int64  `json:"bytes"`
+	Folder  string `json:"folder"`
+	Skipped int    `json:"skipped,omitempty"` // messages that could not be written
 }
 
 // PublicCertDir holds the panel's copy of the mail certificate (for the

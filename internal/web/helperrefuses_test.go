@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/mailhelper"
+	"github.com/max-zit/emailzit/internal/sieve"
 	"github.com/max-zit/emailzit/internal/store"
 )
 
@@ -35,6 +37,10 @@ func (m *failMail) Ping(context.Context) error                             { ret
 func (m *failMail) DKIM(context.Context, *store.DKIMKey) error             { return errHelperDown }
 func (m *failMail) DKIMOff(context.Context, string) error                  { return errHelperDown }
 func (m *failMail) Spam(context.Context, string, string) error             { return errHelperDown }
+func (m *failMail) Sieve(context.Context, string, string) error            { return errHelperDown }
+func (m *failMail) Restore(context.Context, string, string, string, string, string) (*mailhelper.RestoreResult, error) {
+	return nil, errHelperDown
+}
 func (m *failMail) Share(context.Context, string, string, string, string) error {
 	return errHelperDown
 }
@@ -110,6 +116,9 @@ func TestWhatTheUserIsToldWhenTheMailServerRefuses(t *testing.T) {
 		{"delete a mailbox without shares", "/mailboxes/" + carl.ID + "/delete", "confirm=" + url.QueryEscape(carl.Address)},
 		{"delete a mailbox", "/mailboxes/" + ana.ID + "/delete", "confirm=" + url.QueryEscape(ana.Address)},
 		{"delete a domain", "/domains/" + d.ID + "/delete", "confirm=refuse.test"},
+		// 0.20: a restore on a server that keeps no nightly copy of the mail
+		// must say so, not start something.
+		{"bring mail back", "/mailboxes/" + ana.ID + "/restore", "backup=20261229-010000&whole=1"},
 	} {
 		msg := post(tc.path, tc.body)
 		t.Logf("%-38s -> %q", tc.what, msg)
@@ -205,5 +214,46 @@ func TestTheMailServerRefusesToMoveMailAway(t *testing.T) {
 	s.retryMailLeftovers(ctx)
 	if list, err = st.MailLeftovers(ctx); err != nil || len(list) != 0 {
 		t.Errorf("after a good try %d rows are left, %v", len(list), err)
+	}
+}
+
+// TestTheFiltersAndTheAutoReplyWhenTheMailServerRefuses: since 0.20 the
+// personal Sieve script is written by the helper from the database, so
+// the row goes first and a refusal must come back as "saved here, but the
+// mail server did not take it" - never as nothing at all. Both the mail
+// user's own page and the API go through this one function.
+func TestTheFiltersAndTheAutoReplyWhenTheMailServerRefuses(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	s.Mail = &failMail{}
+	p := &store.Package{Slug: "f", Name: "F", MaxDomains: 1, MaxMailboxes: 2, MaxAliases: 1, StorageMB: 100,
+		MailboxMB: 10, MaxMailboxMB: 50, SendPerHour: 1, SendPerDay: 1, CustomerPerHour: 1, RcptPerMsg: 1}
+	if err := st.SavePackage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.CreateCustomer(ctx, store.NewCustomer{Name: "F C", PackageID: p.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := st.CreateDomain(ctx, store.Staff, c.ID, "sieve.test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := st.CreateMailbox(ctx, store.Staff, store.NewMailbox{DomainID: d.ID, LocalPart: "ana", Password: "a-long-password-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.setMailboxAutoReply(ctx, m, sieve.AutoReply{On: true, Body: "away"})
+	if !errors.Is(err, errSavedNotApplied) {
+		t.Errorf("a refused auto-reply answered %v, want errSavedNotApplied", err)
+	}
+	// The setting IS stored: every apply writes the scripts again, so it
+	// heals by itself. That is the whole reason the order changed.
+	raw, err := st.MailboxSieve(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "away") {
+		t.Errorf("the setting was not stored, so nothing can repair it later: %s", raw)
 	}
 }

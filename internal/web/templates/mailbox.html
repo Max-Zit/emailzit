@@ -113,6 +113,27 @@
   {{template "clientsettings" (rowOf $ $m.Address)}}
 </section>
 {{if .User.CanWrite}}
+<section class="panel" id="autoreply">
+  <h2>{{template "icon" "mail"}}{{.T "Automatic reply"}}</h2>
+  <p class="muted">{{.T "Answers every incoming message once, for example after somebody has left. It works on a mailbox that is switched off too, which is when it is usually wanted. The mail user can set this on their own page as well."}}</p>
+  {{$ar := .Data.AutoReply}}
+  <form method="post" action="/mailboxes/{{$m.ID}}/auto_reply" class="stack">
+    <label class="check"><input type="checkbox" name="ar_on" value="1" {{if $ar.On}}checked{{end}}>{{.T "Answer incoming mail automatically"}}</label>
+    <label>{{.T "Subject"}} <small>{{.T "optional"}}</small><input name="ar_subject" value="{{$ar.Subject}}" maxlength="200"></label>
+    <label>{{.T "Message"}}<textarea name="ar_body" rows="4" maxlength="10000">{{$ar.Body}}</textarea></label>
+    <div class="cols">
+      <label>{{.T "From"}} <small>{{.T "optional"}}</small><input type="date" name="ar_from" value="{{$ar.From}}"></label>
+      <label>{{.T "Until"}} <small>{{.T "optional"}}</small><input type="date" name="ar_until" value="{{$ar.Until}}"></label>
+      <label>{{.T "Answer the same sender again after (days)"}}<input type="number" name="ar_days" value="{{$ar.Days}}" min="1" max="30" class="num-sm"></label>
+    </div>
+    <div><button class="secondary">{{.T "Save"}}</button></div>
+  </form>
+</section>
+<section class="panel">
+  <h2>{{template "icon" "clock"}}{{.T "Bring mail back from a nightly copy"}}</h2>
+  <p class="muted">{{.T "A folder somebody deleted, or the whole mailbox, out of one of the nightly copies. The mail goes into a NEW folder; nothing here is replaced or deleted."}}</p>
+  <p><a class="btn secondary" href="/mailboxes/{{$m.ID}}/restore">{{.T "Bring mail back"}}</a></p>
+</section>
 <section class="panel" id="import">
   <h2>{{template "icon" "download"}}{{.T "Bring mail from another server"}}</h2>
   <p class="muted">{{.T "Copies every folder of the old mailbox (IMAP) into this one, with read flags and dates. Messages that are already here are skipped, so you can run it again after moving the MX record."}}</p>

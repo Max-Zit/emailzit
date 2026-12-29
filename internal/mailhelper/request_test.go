@@ -82,3 +82,43 @@ func TestEveryActionGetsThroughTheCheck(t *testing.T) {
 		})
 	}
 }
+
+// TestARestoreRequestIsCheckedBeforeAnythingIsWritten: Into becomes a
+// directory name in the Maildir, where a dot is the separator of
+// Maildir++ and a slash leaves the mailbox altogether. The helper runs
+// as root, so this is checked here and not only in the panel.
+func TestARestoreRequestIsCheckedBeforeAnythingIsWritten(t *testing.T) {
+	const cust = "11111111-2222-3333-4444-555555555555"
+	ok := Request{Action: ActionRestore, Customer: cust, Local: "ana", Domain: "write.test",
+		Name: "20261229-010000", Folder: "*", Into: "Restored 2026-12-29"}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("a good request was refused: %v", err)
+	}
+	for _, c := range []struct {
+		why string
+		mod func(*Request)
+	}{
+		{"a dot in the new folder makes a folder elsewhere in the tree", func(r *Request) { r.Into = "Restored.2026" }},
+		{"a slash leaves the mailbox", func(r *Request) { r.Into = "../../etc" }},
+		{"an empty new folder", func(r *Request) { r.Into = "" }},
+		{"a newline in the new folder", func(r *Request) { r.Into = "Restored\n2026" }},
+		{"a quote in the new folder", func(r *Request) { r.Into = `Restored"x` }},
+		{"a slash in the folder that was asked for", func(r *Request) { r.Folder = "../secret" }},
+		{"a leading dot in the folder that was asked for", func(r *Request) { r.Folder = ".Contracts" }},
+		{"an archive name that is not a time", func(r *Request) { r.Name = "../../../etc/passwd" }},
+		{"a customer that is not a UUID", func(r *Request) { r.Customer = "x" }},
+		{"a local part that is not one", func(r *Request) { r.Local = "a/b" }},
+	} {
+		r := ok
+		c.mod(&r)
+		if err := r.Validate(); err == nil {
+			t.Errorf("accepted: %s (%+v)", c.why, r)
+		}
+	}
+	// The INBOX alone is an empty folder, and that is allowed.
+	r := ok
+	r.Folder = ""
+	if err := r.Validate(); err != nil {
+		t.Errorf("the INBOX alone was refused: %v", err)
+	}
+}

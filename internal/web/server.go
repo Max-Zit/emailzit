@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/max-zit/emailzit/internal/acmecert"
+	"github.com/max-zit/emailzit/internal/mailhelper"
 	"github.com/max-zit/emailzit/internal/netacl"
 	"github.com/max-zit/emailzit/internal/store"
 )
@@ -112,6 +113,11 @@ type MailApplier interface {
 	DKIMOff(ctx context.Context, domain string) error
 	// Spam rewrites the spam scripts of a customer's mailboxes (or one).
 	Spam(ctx context.Context, customerID, address string) error
+	// Sieve writes the personal script (the filters the mail user made and
+	// the auto-reply) of a customer's mailboxes, or of one. It needs no
+	// sign-in, so it works on a switched-off mailbox too, and the script is
+	// compiled before it becomes the active one.
+	Sieve(ctx context.Context, customerID, address string) error
 	// Unban lifts a firewall block of the mail sign-in guard ("all": every one).
 	Unban(ctx context.Context, ip string) error
 	// Notice puts a message of the server into a mailbox (quota warning).
@@ -119,6 +125,10 @@ type MailApplier interface {
 	// Expunge deletes mail older than the given days out of Junk and
 	// Trash of every mailbox (0 = leave the folder alone).
 	Expunge(ctx context.Context, junkDays, trashDays int) error
+	// Restore copies mail of one mailbox out of a nightly archive the
+	// panel has unsealed into its restore directory, into a NEW folder of
+	// that same mailbox. folder is "*" for everything, "" for the INBOX.
+	Restore(ctx context.Context, customerID, address, name, folder, into string) (*mailhelper.RestoreResult, error)
 	// Share gives another mailbox of the same customer the rights of a
 	// folder ("" takes them away).
 	Share(ctx context.Context, owner, with, folder, rights string) error
@@ -434,6 +444,7 @@ func (s *Server) Handler() http.Handler {
 	write("POST /mailboxes/{id}/share", s.handleMailboxShare)
 	write("POST /mailboxes/{id}/share/delete", s.handleMailboxShareDelete)
 	write("POST /mailboxes/{id}/delete", s.fourEyes("mailbox.delete", s.handleMailboxDelete))
+	s.restoreRoutes(app, write)
 	app("GET /aliases", s.handleAliases)
 	write("POST /aliases/{id}", s.handleAliasUpdate)
 	write("POST /aliases/{id}/delete", s.handleAliasDelete)
@@ -527,6 +538,7 @@ func (s *Server) Handler() http.Handler {
 	s.connectRoutes(mux)
 	// what an approved API write runs (four eyes for a central console)
 	s.registerAPIApprovals()
+	s.registerRestoreApproval()
 
 	top := http.NewServeMux()
 	// mail programs ask for their settings without a session or CSRF token

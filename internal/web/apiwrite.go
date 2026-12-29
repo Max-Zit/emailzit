@@ -154,6 +154,7 @@ var apiOwnApproval = map[string]bool{
 	"POST /api/v1/mailboxes/{id}/enable":          true,
 	"POST /api/v1/mailboxes/{id}/sessions/revoke": true,
 	"POST /api/v1/mailboxes/{id}/password-link":   true,
+	"POST /api/v1/mailboxes/{id}/restore":         true,
 }
 
 // apiContainmentRoute names the calls that stop something that is already
@@ -678,19 +679,14 @@ func (s *Server) setMailboxAutoReply(ctx context.Context, m *store.Mailbox, ar s
 	if err := st.Validate(); err != nil {
 		return err
 	}
-	tok, err := s.store.CreateWebmailToken(ctx, m.ID, 2*time.Minute)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = s.store.DeleteWebmailToken(ctx, tok) }()
-	if err := sieve.Install(WebmailSieve, m.Address, tok, st.Script(m.Address)); err != nil {
-		return fmt.Errorf("the auto-reply could not be saved on the mail server: %w", err)
-	}
 	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
-	return s.store.SetMailboxSieve(ctx, m.ID, raw)
+	if err := s.store.SetMailboxSieve(ctx, m.ID, raw); err != nil {
+		return err
+	}
+	return s.syncSieve(ctx, m.CustomerID, m.Address)
 }
 
 // apiMailboxDelegate gives another mailbox of the SAME customer access to

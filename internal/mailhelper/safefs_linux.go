@@ -136,6 +136,25 @@ func removeAt(dir *os.File, name string) error {
 	return nil
 }
 
+// symlinkAt makes a link called name inside dir pointing at target. The
+// target is written as given and is never resolved here: it is our own
+// relative path inside the same mail home.
+func symlinkAt(dir *os.File, target, name string) error {
+	if err := unix.Symlinkat(target, int(dir.Fd()), name); err != nil {
+		return &fs.PathError{Op: "symlink", Path: filepath.Join(dir.Name(), name), Err: err}
+	}
+	return nil
+}
+
+// lchownAt gives name inside dir to uid WITHOUT following it, so a link
+// is given away and never the file it points at.
+func lchownAt(dir *os.File, name string, uid int) error {
+	if err := unix.Fchownat(int(dir.Fd()), name, uid, uid, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return &fs.PathError{Op: "chown", Path: filepath.Join(dir.Name(), name), Err: err}
+	}
+	return nil
+}
+
 // namesAt lists the names in dir (sorted).
 func namesAt(dir *os.File) ([]string, error) {
 	fd, err := unix.Openat(int(dir.Fd()), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)

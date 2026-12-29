@@ -72,7 +72,7 @@ var connectClients = map[string]string{"fullzit": "FullZit"}
 // connectParams are the query parameters of the page; anything else, or
 // any of them twice, is refused.
 var connectParams = map[string]bool{"client": true, "v": true, "name": true, "redirect_uri": true,
-	"state": true, "code_challenge": true, "access": true, "public_key": true, "b": true}
+	"state": true, "code_challenge": true, "access": true, "public_key": true, "b": true, "req": true}
 
 type connectData struct {
 	// Req is the id of the checked request kept on the server; the form
@@ -186,6 +186,25 @@ func (s *Server) connectCSP(w http.ResponseWriter, origin string) {
 
 func (s *Server) handleConnectPage(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	// The clean address: once the request is saved, the page is opened
+	// again as /connect?req=<id> and nothing the console sent is in the
+	// address bar any more. Hiding the claimed address on the page of an
+	// unknown console is worth nothing while it can be read out of the
+	// address bar and typed into the field that is meant to check it.
+	if id := q.Get("req"); id != "" && len(q) == 1 {
+		s.showSavedConnect(w, r, id)
+		return
+	}
+	// What the console sent is checked BEFORE anything else is answered.
+	// Until 0.19 the same-site page below came first, so a request with an
+	// unusable redirect_uri was answered with a page and a sign-in - and
+	// its text travelled on in the link of that page - before anybody
+	// looked at it. The checks need no session, so this costs nothing.
+	req, clientName, err := checkConnectRequest(q)
+	if err != nil {
+		s.renderConnect(w, r, http.StatusBadRequest, &connectData{Err: err.Error()}, "")
+		return
+	}
 	// The strict-cookie page: no session was sent, and signing in again
 	// would be asked of an administrator who IS signed in. One fixed page
 	// with nothing of the request on it, which opens the same address
@@ -194,13 +213,12 @@ func (s *Server) handleConnectPage(w http.ResponseWriter, r *http.Request) {
 		q.Set("b", "1")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Cache-Control", "no-store")
+		to := connectPath + "?" + q.Encode()
+		// Both, as connect-v1.md 2.2 asks and the sign-in bounce already
+		// does: the refresh for everybody, the link for a browser that
+		// does not follow it.
 		s.render(w, r, http.StatusOK, "connect", &Page{Title: "Connect a console",
-			Data: &connectData{Bounce: connectPath + "?" + q.Encode()}})
-		return
-	}
-	req, clientName, err := checkConnectRequest(q)
-	if err != nil {
-		s.renderConnect(w, r, http.StatusBadRequest, &connectData{Err: err.Error()}, "")
+			Refresh: to, Data: &connectData{Bounce: to}})
 		return
 	}
 	// From here on it is an administrator's page.
@@ -219,7 +237,30 @@ func (s *Server) handleConnectPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "connect.shown", "connect:"+req.Origin, "%s (%s) asked for %s", clientName, req.Origin, req.Access)
-	s.renderConnect(w, r, http.StatusOK, s.connectPageData(r, req, clientName), req.Origin)
+	http.Redirect(w, r, connectPath+"?req="+url.QueryEscape(req.ID), http.StatusSeeOther)
+}
+
+// showSavedConnect draws the page of a request that is already checked and
+// saved, read by its id. The id says nothing: the request belongs to this
+// administrator or it is not found.
+func (s *Server) showSavedConnect(w http.ResponseWriter, r *http.Request, id string) {
+	u := userFrom(r)
+	switch {
+	case u == nil:
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(safeNext(r.URL.RequestURI())), http.StatusSeeOther)
+		return
+	case !u.IsAdmin():
+		s.forbidden(w, r)
+		return
+	}
+	req, err := s.store.ConnectRequestByID(r.Context(), id, u.ID)
+	if err != nil {
+		// Expired, decided already, or somebody else's: the same answer
+		// for all three, so the id tells a guesser nothing.
+		s.renderConnect(w, r, http.StatusNotFound, &connectData{}, "")
+		return
+	}
+	s.renderConnect(w, r, http.StatusOK, s.connectPageData(r, req, connectClients[req.Client]), req.Origin)
 }
 
 // connectPageData fills what the page shows about a checked request.

@@ -9,9 +9,14 @@
 <p>{{.T "Nothing was connected. Start again in the console that asked."}}</p>
 {{else}}
 <h1>{{.T "Connect a console"}}</h1>
+{{if .Data.Known}}
 <p>{{.T "A console asks to be connected with this mail server:"}}</p>
 <p class="mono"><b>{{.Data.Origin}}</b></p>
-{{if .Data.Known}}<p class="muted small">{{.T "It calls itself %s (%s). That name is text the console sent and proves nothing — the address above is what counts." .Data.Name .Data.ClientName}}</p>{{end}}
+<p class="muted small">{{.T "It calls itself %s (%s). That name is text the console sent and proves nothing — the address above is what counts." .Data.Name .Data.ClientName}}</p>
+{{else}}
+<p>{{.T "A console asks to be connected with this mail server, and this panel has never seen it before."}}</p>
+<p class="muted small">{{.T "Its address is deliberately not shown: if it were, there would be nothing left to check. Type below the address of the console YOU opened."}}</p>
+{{end}}
 {{if .Data.SelfSSO}}
 <div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.T "You are signed in through the company sign-in of this console, and a console may not approve itself. To allow it the first time, sign in with your user name and password instead (not through the company sign-in)."}}</span></div>
 {{else}}

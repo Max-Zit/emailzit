@@ -1,0 +1,61 @@
+{{template "app" .}}
+{{define "content"}}
+{{$m := .Data.M}}
+<h1>{{.T "Bring mail back"}}</h1>
+<p class="muted">{{.T "Mail out of a nightly copy goes into a NEW folder of %s. Nothing already in the mailbox is replaced, moved or deleted." $m.Address}}</p>
+{{if .Data.Err}}<div class="flash err" role="alert">{{template "icon" "alert"}}<span>{{.T .Data.Err}}</span></div>{{end}}
+{{with .Data.Job}}
+<p>{{if eq .Status "running"}}<span class="badge warn">{{$.T "Mail is being brought back. Reload this page in a moment."}}</span>
+{{else if eq .Status "failed"}}<span class="badge bad">{{$.T "The last restore failed:"}}</span> <span class="muted">{{.Error}}</span>
+{{else}}<span class="badge ok"><i></i>{{$.T "Last restore"}}</span>{{with .Restore}} <span class="muted small">{{$.T "%d message(s) into %s" .Files .Folder}}</span>{{end}}{{end}}</p>
+{{end}}
+{{if .Data.Copies}}
+<section class="panel">
+  <h2>{{template "icon" "clock"}}{{.T "Which night"}}</h2>
+  <ul class="list">
+    {{range .Data.Copies}}
+    <li><a href="/mailboxes/{{$m.ID}}/restore?backup={{.Backup}}"{{if and $.Data.Chosen (eq .Backup $.Data.Chosen.Backup)}} class="strong"{{end}}>{{.Made.Format "2006-01-02 15:04"}}</a>
+      {{if not .HasIdx}}<small class="muted">{{$.T "no index"}}</small>{{end}}</li>
+    {{end}}
+  </ul>
+</section>
+{{end}}
+{{with .Data.Chosen}}
+<section class="panel">
+  <h2>{{template "icon" "folder"}}{{$.T "What to bring back"}}</h2>
+  {{if $.Data.NoIndex}}
+  <p class="muted">{{$.T "This copy was made before the index existed, so a single folder cannot be picked out of it. The whole mailbox can be brought back."}}</p>
+  {{end}}
+  {{if $.Data.Folders}}
+  <table class="tbl">
+    <thead><tr><th>{{$.T "Folder"}}</th><th class="num">{{$.T "Messages"}}</th><th class="num">{{$.T "Size"}}</th><th></th></tr></thead>
+    <tbody>
+    {{range $.Data.Folders}}
+    <tr>
+      <td>{{if .Name}}{{.Name}}{{else}}{{$.T "INBOX"}}{{end}}</td>
+      <td class="num">{{.Messages}}</td>
+      <td class="num">{{$.Bytes .Size}}</td>
+      <td>{{if $.User.CanWrite}}
+        <form method="post" action="/mailboxes/{{$m.ID}}/restore">
+          <input type="hidden" name="backup" value="{{$.Data.Chosen.Backup}}">
+          <input type="hidden" name="folder" value="{{.Name}}">
+          <button class="secondary small">{{$.T "Bring this folder back"}}</button>
+        </form>
+      {{end}}</td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+  {{if $.User.CanWrite}}
+  <form method="post" action="/mailboxes/{{$m.ID}}/restore" class="mt">
+    <input type="hidden" name="backup" value="{{.Backup}}">
+    <input type="hidden" name="whole" value="1">
+    <button class="secondary">{{$.T "Bring the whole mailbox back"}}</button>
+    <small class="muted">{{$.T "Every folder of this copy, each as a folder under the new one."}}</small>
+  </form>
+  {{end}}
+</section>
+{{end}}
+<p class="mt"><a href="/mailboxes/{{$m.ID}}">{{.T "Back to the mailbox"}}</a></p>
+{{end}}

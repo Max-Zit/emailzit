@@ -141,4 +141,12 @@ if ! systemctl is-active --quiet emailzit-submit.socket; then
     systemctl start emailzit-server
 fi
 systemctl enable postfix dovecot >/dev/null
-echo "EmailZit is running. Open https://$H:8444 and finish the setup (token in /var/lib/emailzit/setup-token.txt)."
+# An upgrade is not a first install: the setup token exists only while the
+# server has no user at all, and telling an administrator to "finish the
+# setup" after every update sends them looking for a file that is not there.
+USERS="$(su postgres -c "psql -qtAd emailzit -c 'SELECT count(*) FROM users'" 2>/dev/null || echo 0)"
+if [ "${USERS:-0}" = 0 ]; then
+    echo "EmailZit is running. Open https://$H:8444 and finish the setup (token in /var/lib/emailzit/setup-token.txt)."
+else
+    echo "EmailZit is running. Open https://$H:8444 and sign in."
+fi

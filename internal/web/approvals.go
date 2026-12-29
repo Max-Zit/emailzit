@@ -34,7 +34,11 @@ type approvedKey struct{}
 var formSkip = map[string]bool{"csrf": true}
 
 // summaryFields are shown in the list of requests (never passwords).
-var summaryFields = []string{"status", "reason", "role", "username", "display_name", "disabled", "on"}
+// "backup", "folder" and "whole" belong to a restore (0.20): without
+// them a second administrator would be approving "mailbox.restore" with
+// no idea which night or which folder, which is not an approval at all.
+var summaryFields = []string{"status", "reason", "role", "username", "display_name", "disabled", "on",
+	"backup", "folder", "whole"}
 
 // fourEyes wraps a risky handler.
 func (s *Server) fourEyes(action string, h http.HandlerFunc) http.HandlerFunc {

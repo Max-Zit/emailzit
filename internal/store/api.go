@@ -32,6 +32,13 @@ const (
 	// everywhere and switches it on again. Nothing of it deletes anything:
 	// a mailbox that is off keeps receiving mail, only the sign-in stops.
 	ScopeMailboxesOffboard = "mailboxes:offboard"
+	// ScopeMailboxesRestore brings mail back out of a nightly copy into a
+	// NEW folder of the SAME mailbox. It is a right of its own, off by
+	// default and never part of mailboxes:write, for two reasons: it can
+	// bring back what somebody deleted on purpose, and the list it needs
+	// hands the caller the FOLDER NAMES of a mailbox, which no other
+	// right does.
+	ScopeMailboxesRestore = "mailboxes:restore"
 	// ScopeAuditRead reads the audit log.
 	ScopeAuditRead = "audit:read"
 	// ScopeCustomersSuspend opens only suspend and unsuspend of a customer.
@@ -43,7 +50,7 @@ const (
 
 // Scopes lists all API scopes.
 var Scopes = []string{ScopeRead, ScopeCustomersRead, ScopeCustomersWrite, ScopeUsage, ScopeSSO,
-	ScopeMailboxesWrite, ScopeMailboxesOffboard, ScopeAuditRead, ScopeCustomersSuspend}
+	ScopeMailboxesWrite, ScopeMailboxesOffboard, ScopeMailboxesRestore, ScopeAuditRead, ScopeCustomersSuspend}
 
 // usernameAPI is the customer username shared with HostZit.
 var usernameAPI = regexp.MustCompile(`^[a-z][a-z0-9]{2,15}$`)

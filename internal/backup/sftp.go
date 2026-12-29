@@ -54,6 +54,7 @@ const (
 	fxpVersion  = 2
 	fxpOpen     = 3
 	fxpClose    = 4
+	fxpRead     = 5
 	fxpWrite    = 6
 	fxpOpendir  = 11
 	fxpReaddir  = 12
@@ -63,8 +64,10 @@ const (
 	fxpStatus   = 101
 	fxpHandle   = 102
 	fxpName     = 104
+	fxpData     = 103
 	fxOK        = 0
 	fxEOF       = 1
+	openRead    = 0x01
 	openWrite   = 0x02
 	openCreate  = 0x08
 	openTrunc   = 0x10
@@ -350,6 +353,93 @@ func (c *sftpClient) upload(dir, name string, r io.Reader) error {
 	return c.simple("rename", fxpRename, appendString(appendString(nil, part), final))
 }
 
+// download reads a file from the target and writes it to w. Reading is
+// the other half of upload and was missing until 0.20: the nightly copies
+// could be put on the target and listed, never read back, so bringing
+// mail back from one of them was impossible without a shell on the
+// target. One read is in flight at a time - a restore is rare and runs in
+// a job, and in-order writing to w matters more than speed here.
+func (c *sftpClient) download(name string, w io.Writer) (int64, error) {
+	h, err := c.handle("open", fxpOpen, binary.BigEndian.AppendUint32(
+		binary.BigEndian.AppendUint32(appendString(nil, name), openRead), 0))
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = c.simple("close", fxpClose, appendString(nil, string(h))) }()
+	var off uint64
+	for {
+		c.id++
+		p := binary.BigEndian.AppendUint32(nil, c.id)
+		p = appendString(p, string(h))
+		p = binary.BigEndian.AppendUint64(p, off)
+		p = binary.BigEndian.AppendUint32(p, sftpChunk)
+		if err := c.send(fxpRead, p); err != nil {
+			return int64(off), err // #nosec G115 -- a file size, not a conversion of user input
+		}
+		rt, r, err := c.recv()
+		if err != nil {
+			return int64(off), err // #nosec G115 -- as above
+		}
+		switch rt {
+		case fxpData:
+			if len(r) < 8 {
+				return int64(off), errors.New("SFTP read: short answer") // #nosec G115 -- as above
+			}
+			n := binary.BigEndian.Uint32(r[4:8])
+			if int(n) > len(r)-8 || n > sftpChunk {
+				return int64(off), errors.New("SFTP read: the server sent more than it was asked for") // #nosec G115 -- as above
+			}
+			if _, err := w.Write(r[8 : 8+n]); err != nil {
+				return int64(off), err // #nosec G115 -- as above
+			}
+			if n == 0 {
+				return int64(off), errors.New("SFTP read: no progress") // #nosec G115 -- as above
+			}
+			off += uint64(n)
+		case fxpStatus:
+			if len(r) < 8 {
+				return int64(off), errors.New("SFTP read: short status") // #nosec G115 -- as above
+			}
+			if binary.BigEndian.Uint32(r[4:8]) == fxEOF {
+				return int64(off), nil // #nosec G115 -- as above
+			}
+			return int64(off), statusErr("read", r[4:]) // #nosec G115 -- as above
+		default:
+			return int64(off), errors.New("SFTP read: unexpected answer") // #nosec G115 -- as above
+		}
+	}
+}
+
+// DownloadSFTP reads one file of the target into w. max caps how much is
+// written (0: no cap): the target is not ours, so a file that claims to
+// be a small index is read only as far as an index could sensibly go.
+func DownloadSFTP(ctx context.Context, c SFTP, name string, w io.Writer, max int64) (int64, error) {
+	cl, err := dialSFTP(ctx, c, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer cl.Close()
+	if max > 0 {
+		w = &capWriter{w: w, left: max}
+	}
+	return cl.download(path.Join(c.Dir, name), w)
+}
+
+// capWriter stops a download that is larger than it has any business
+// being.
+type capWriter struct {
+	w    io.Writer
+	left int64
+}
+
+func (l *capWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > l.left {
+		return 0, errors.New("the file on the backup target is far larger than expected")
+	}
+	l.left -= int64(len(p))
+	return l.w.Write(p)
+}
+
 // list returns the names in dir.
 func (c *sftpClient) list(dir string) ([]string, error) {
 	if dir == "" {
@@ -479,7 +569,10 @@ func UploadSFTP(ctx context.Context, c SFTP, name, prefix string, keep int, r io
 	}
 	var ours []string
 	for _, n := range names {
-		if strings.HasPrefix(n, prefix) && !strings.HasSuffix(n, ".part") {
+		// A copy may have a small index beside it (the mail copies since
+		// 0.20). It is not a copy of its own: it must not count toward
+		// "keep N", or every second copy kept would be an index file.
+		if strings.HasPrefix(n, prefix) && !strings.HasSuffix(n, ".part") && !strings.HasSuffix(n, IndexSuffix) {
 			ours = append(ours, n)
 		}
 	}
@@ -487,7 +580,35 @@ func UploadSFTP(ctx context.Context, c SFTP, name, prefix string, keep int, r io
 	slices.Sort(ours)
 	for len(ours) > keep && keep > 0 {
 		_ = cl.remove(path.Join(c.Dir, ours[0]))
+		// and its index, so the target does not fill with indexes of
+		// copies that are long gone
+		_ = cl.remove(path.Join(c.Dir, ours[0]+IndexSuffix))
 		ours = ours[1:]
 	}
 	return nil
+}
+
+// ListSFTP returns the names on the target.
+func ListSFTP(ctx context.Context, c SFTP) ([]string, error) {
+	cl, err := dialSFTP(ctx, c, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer cl.Close()
+	return cl.list(c.Dir)
+}
+
+// IndexSuffix names the small index written beside a mail copy.
+const IndexSuffix = ".index"
+
+// UploadPlainSFTP puts one file on the target without pruning anything.
+// The index of a mail copy goes this way: it is removed together with the
+// copy it belongs to, never on its own.
+func UploadPlainSFTP(ctx context.Context, c SFTP, name string, r io.Reader) error {
+	cl, err := dialSFTP(ctx, c, nil)
+	if err != nil {
+		return err
+	}
+	defer cl.Close()
+	return cl.upload(c.Dir, name, r)
 }

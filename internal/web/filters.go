@@ -10,11 +10,11 @@ import (
 )
 
 // The mail user's auto-reply and filters (/mail/filters): stored in the
-// database, turned into a Sieve script and installed through ManageSieve
-// on the server itself with the session's webmail token.
-
-// WebmailSieve is ManageSieve on the server itself (tests replace it).
-var WebmailSieve = "127.0.0.1:4190"
+// database, turned into a Sieve script and written into the mail home by
+// the root helper (syncSieve). Until 0.19 the panel installed it over
+// ManageSieve with the session's webmail token, which needed a mailbox
+// that can sign in - so a switched-off one could not be given an
+// auto-reply at all, and nothing could ever write the script again.
 
 type filtersData struct {
 	S       sieve.Settings
@@ -76,21 +76,19 @@ func (s *Server) handleFiltersSave(w http.ResponseWriter, r *http.Request) {
 		s.showFilters(w, r, http.StatusBadRequest, st, err.Error())
 		return
 	}
-	tok, err := s.store.SessionWebmail(r.Context(), mailSessionFrom(r).Hash)
-	if err == nil {
-		err = sieve.Install(WebmailSieve, m.Address, tok, st.Script(m.Address))
-	}
-	if err != nil {
-		s.log.Error("installing filters", "mailbox", m.Address, "err", err)
-		s.showFilters(w, r, http.StatusBadGateway, st, "The filters could not be saved on the mail server. Try again in a moment.")
-		return
-	}
+	// The helper reads the settings out of the database (mda_sieve), so
+	// the row goes first now and a refusal is errSavedNotApplied - which
+	// heals, because every apply writes the scripts again (helperorder.go).
 	raw, _ := json.Marshal(st)
 	if err := s.store.SetMailboxSieve(r.Context(), m.ID, raw); err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	s.auditAs(r, m.Address, "mail.filters", "mailbox:"+m.Address, "auto-reply %v, %d filter(s)", st.AutoReply.On, len(st.Rules))
+	if err := s.syncSieve(r.Context(), m.CustomerID, m.Address); err != nil {
+		s.showFilters(w, r, http.StatusBadGateway, st, savedNotApplied)
+		return
+	}
 	s.redirect(w, r, "/mail/filters", "Saved.")
 }
 

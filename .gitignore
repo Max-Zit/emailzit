@@ -12,3 +12,6 @@ NOTES.md
 /packaging/appliance/vmdkstream
 .claude/
 msg-*.md
+
+# dumps of the i18n extractor (EZ_I18N_DUMP)
+keys.json

@@ -760,3 +760,56 @@ func TestPasswordLinkCanBeSentAgain(t *testing.T) {
 		}
 	}
 }
+
+// sieveMail remembers which mailboxes had their personal script written.
+type sieveMail struct {
+	stubMail
+	wrote []string
+}
+
+func (m *sieveMail) Sieve(_ context.Context, _, address string) error {
+	m.wrote = append(m.wrote, address)
+	return nil
+}
+
+// TestTheAutoReplyOfASwitchedOffMailbox: until 0.19 the script was
+// installed over ManageSieve with a webmail token of the mailbox, and
+// mda_logins has "AND NOT m.disabled" - so Dovecot refused the sign-in
+// and the call failed with 502. Offboarding is exactly the case: the
+// person has left, the mailbox is switched off, and NOW the address is
+// supposed to say so. The helper writes the file with no sign-in at all.
+func TestTheAutoReplyOfASwitchedOffMailbox(t *testing.T) {
+	ctx := context.Background()
+	s, st := testServer(t)
+	mail := &sieveMail{}
+	s.Mail = mail
+	h := s.Handler()
+	_, _, m, tok := writeFixture(t, s, st)
+	if code, body := call(t, h, "POST", "/api/v1/mailboxes/"+m.ID+"/disable", tok, `{}`, key("off")...); code != http.StatusOK {
+		t.Fatalf("switching it off: %d %v", code, body)
+	}
+	code, body := call(t, h, "PUT", "/api/v1/mailboxes/"+m.ID+"/auto_reply", tok,
+		`{"on":true,"subject":"Ana has left","body":"Write to office@write.test."}`, key("ar")...)
+	if code != http.StatusOK {
+		t.Fatalf("the auto-reply of a switched-off mailbox: %d %v", code, body)
+	}
+	if len(mail.wrote) == 0 || mail.wrote[len(mail.wrote)-1] != m.Address {
+		t.Errorf("the helper was not asked to write the script: %v", mail.wrote)
+	}
+	raw, err := st.MailboxSieve(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got sieve.Settings
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.AutoReply.On || got.AutoReply.Subject != "Ana has left" {
+		t.Errorf("the auto-reply was not stored: %+v", got.AutoReply)
+	}
+	// And the script it generates really carries the text, so the person
+	// writing to that address reads it.
+	if sc := got.Script(m.Address); !strings.Contains(sc, "Ana has left") || !strings.Contains(sc, "vacation") {
+		t.Errorf("the script has no vacation reply: %q", sc)
+	}
+}

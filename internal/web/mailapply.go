@@ -184,6 +184,11 @@ func (s *Server) SyncMail(ctx context.Context) {
 	// helper had refused stayed wrong until somebody saved it once more.
 	// An empty customer means every mailbox of the server.
 	_ = s.syncSpam(ctx, "", "")
+	// The personal scripts too, since 0.20: they are written from the
+	// database like the spam ones, so an apply repairs a mailbox whose
+	// script the mail server once refused (the half of N3 that 0.19 could
+	// not do while ManageSieve was the only writer).
+	_ = s.syncSieve(ctx, "", "")
 }
 
 // installDKIM makes sure the domain has a key and the helper has it.

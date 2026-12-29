@@ -30,15 +30,17 @@ import (
 
 // job is a running or finished export (kept in memory for a day).
 type job struct {
-	ID         string                   `json:"id"`
-	Kind       string                   `json:"kind"`
-	CustomerID string                   `json:"customer_id"`
-	Status     string                   `json:"status"` // running, done, failed
-	Error      string                   `json:"error,omitempty"`
-	Result     *mailhelper.ExportResult `json:"result,omitempty"`
-	Report     *importReport            `json:"report,omitempty"`
-	Started    time.Time                `json:"started_at"`
-	Finished   *time.Time               `json:"finished_at,omitempty"`
+	ID         string                    `json:"id"`
+	Kind       string                    `json:"kind"`
+	CustomerID string                    `json:"customer_id"`
+	Status     string                    `json:"status"` // running, done, failed
+	Error      string                    `json:"error,omitempty"`
+	MailboxID  string                    `json:"mailbox_id,omitempty"`
+	Result     *mailhelper.ExportResult  `json:"result,omitempty"`
+	Restore    *mailhelper.RestoreResult `json:"restore,omitempty"`
+	Report     *importReport             `json:"report,omitempty"`
+	Started    time.Time                 `json:"started_at"`
+	Finished   *time.Time                `json:"finished_at,omitempty"`
 }
 
 type jobList struct {

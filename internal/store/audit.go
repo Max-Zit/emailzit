@@ -194,3 +194,13 @@ func (s *Store) CountAudit(ctx context.Context, action, username string, since t
 		action, username, since).Scan(&n)
 	return n, err
 }
+
+// CountAuditAction counts entries of one action, whoever made them. The
+// restore notice uses it: every restore is approved by a person, so the
+// interesting number is how many happened at all, not how many one
+// account made.
+func (s *Store) CountAuditAction(ctx context.Context, action string, since time.Time) (int, error) {
+	var n int
+	err := s.db.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action=$1 AND at >= $2`, action, since).Scan(&n)
+	return n, err
+}

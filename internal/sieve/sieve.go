@@ -1,16 +1,16 @@
 // Package sieve turns a mail user's auto-reply and filter settings into a
-// Sieve script and installs it through ManageSieve on the server itself.
-// The settings in the database are the source; the script is generated, so
-// user text only ever appears inside escaped Sieve strings.
+// Sieve script. The settings in the database are the source; the script is
+// generated, so user text only ever appears inside escaped Sieve strings.
+//
+// The script is written into the mail home by the root helper (ActionSieve,
+// internal/mailhelper/sieve_linux.go), not installed over ManageSieve: a
+// sign-in as the mailbox cannot be had for a switched-off one, which is
+// exactly where an auto-reply is wanted.
 package sieve
 
 import (
-	"bufio"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"regexp"
 	"strings"
 	"time"
@@ -49,7 +49,10 @@ var dateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 // saved. The folder name was checked since the beginning; the texts were
 // not (finding N6). Newlines and tabs are part of an auto-reply text, so
 // they are allowed where a text may have several lines.
-func hasControl(s string, allowNewlines bool) bool {
+// HasControl reports whether s carries a control character (newlines
+// allowed when allowNewlines). The index of a nightly copy uses it too,
+// so that what it counts and what the helper copies agree.
+func HasControl(s string, allowNewlines bool) bool {
 	for _, r := range s {
 		switch {
 		case r == '\n' || r == '\r' || r == '\t':
@@ -73,10 +76,10 @@ func (s *Settings) Validate() error {
 	if a.On && strings.TrimSpace(a.Body) == "" {
 		return errors.New("write the text of the auto-reply")
 	}
-	if hasControl(a.Subject, false) {
+	if HasControl(a.Subject, false) {
 		return errors.New("the subject of the auto-reply may not hold control characters")
 	}
-	if hasControl(a.Body, true) {
+	if HasControl(a.Body, true) {
 		return errors.New("the text of the auto-reply may not hold control characters")
 	}
 	for _, d := range []string{a.From, a.Until} {
@@ -101,11 +104,11 @@ func (s *Settings) Validate() error {
 			return errors.New("unknown filter field")
 		case r.Value == "" || len(r.Value) > 200:
 			return errors.New("each filter needs a text to look for (up to 200 characters)")
-		case hasControl(r.Value, false):
+		case HasControl(r.Value, false):
 			return errors.New("the text of a filter may not hold control characters")
 		case r.Action != "move" && r.Action != "read" && r.Action != "delete":
 			return errors.New("unknown filter action")
-		case r.Action == "move" && (r.Folder == "" || len(r.Folder) > 100 || strings.ContainsAny(r.Folder, "*%") || hasControl(r.Folder, false)):
+		case r.Action == "move" && (r.Folder == "" || len(r.Folder) > 100 || strings.ContainsAny(r.Folder, "*%") || HasControl(r.Folder, false)):
 			return errors.New("choose the folder of the filter")
 		}
 	}
@@ -191,73 +194,3 @@ func (s *Settings) Script(address string) string {
 
 // ScriptName is the name of EmailZit's script on the server.
 const ScriptName = "emailzit"
-
-// Install puts the script on the server through ManageSieve and makes it
-// active ("" deactivates and removes it).
-func Install(addr, user, password, script string) error {
-	c, err := net.DialTimeout("tcp", addr, 10*time.Second)
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-	r := bufio.NewReader(c)
-	if err := expectOK(r); err != nil {
-		return err
-	}
-	auth := base64.StdEncoding.EncodeToString([]byte("\x00" + user + "\x00" + password))
-	if _, err := fmt.Fprintf(c, "AUTHENTICATE \"PLAIN\" \"%s\"\r\n", auth); err != nil {
-		return err
-	}
-	if err := expectOK(r); err != nil {
-		return fmt.Errorf("managesieve sign-in: %w", err)
-	}
-	if script == "" {
-		fmt.Fprintf(c, "SETACTIVE \"\"\r\n")
-		_ = expectOK(r)
-		fmt.Fprintf(c, "DELETESCRIPT \"%s\"\r\n", ScriptName)
-		_ = expectOK(r) // may not exist
-		fmt.Fprintf(c, "LOGOUT\r\n")
-		return nil
-	}
-	if _, err := fmt.Fprintf(c, "PUTSCRIPT \"%s\" {%d+}\r\n%s\r\n", ScriptName, len(script), script); err != nil {
-		return err
-	}
-	if err := expectOK(r); err != nil {
-		return fmt.Errorf("the filter was refused: %w", err)
-	}
-	fmt.Fprintf(c, "SETACTIVE \"%s\"\r\n", ScriptName)
-	if err := expectOK(r); err != nil {
-		return err
-	}
-	fmt.Fprintf(c, "LOGOUT\r\n")
-	return nil
-}
-
-// expectOK reads lines up to OK / NO / BYE.
-func expectOK(r *bufio.Reader) error {
-	for i := 0; i < 200; i++ {
-		line, err := r.ReadString('\n')
-		if err != nil {
-			return err
-		}
-		line = strings.TrimRight(line, "\r\n")
-		up := strings.ToUpper(line)
-		switch {
-		case strings.HasPrefix(up, "OK"):
-			return nil
-		case strings.HasPrefix(up, "NO"), strings.HasPrefix(up, "BYE"):
-			return errors.New(strings.TrimSpace(line))
-		}
-		// a literal {n} in an error: read it and keep going
-		if m := regexp.MustCompile(`\{(\d+)\}$`).FindStringSubmatch(line); m != nil {
-			var n int
-			_, _ = fmt.Sscan(m[1], &n)
-			buf := make([]byte, min(n, 1<<16))
-			if _, err := io.ReadFull(r, buf); err != nil {
-				return err
-			}
-		}
-	}
-	return errors.New("no answer from the sieve service")
-}

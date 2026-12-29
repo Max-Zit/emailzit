@@ -168,6 +168,11 @@ func (s *Server) apiHandler() http.Handler {
 	need("POST /api/v1/mailboxes/{id}/disable", store.ScopeMailboxesOffboard, s.apiMailboxDisable)
 	need("POST /api/v1/mailboxes/{id}/enable", store.ScopeMailboxesOffboard, s.apiMailboxEnable)
 	need("POST /api/v1/mailboxes/{id}/sessions/revoke", store.ScopeMailboxesOffboard, s.apiMailboxSignOut)
+	// Bringing mail back (0.20): a right of its own, off by default. The
+	// listing is here too, because the folder names it returns are the
+	// same thing seen from the other side.
+	need("GET /api/v1/mailboxes/{id}/backups", store.ScopeMailboxesRestore, s.apiMailboxBackups)
+	need("POST /api/v1/mailboxes/{id}/restore", store.ScopeMailboxesRestore, s.apiMailboxRestore)
 	// What became of a write that is waiting for an administrator. Any
 	// valid token may ask about ITS OWN requests and sees nothing else, so
 	// a console does not need a second permission to learn what happened

@@ -15,9 +15,17 @@ import (
 // that reported a change as done although the root helper had refused it:
 //
 //  1. Where the mail server can be asked first, ask it first and write the
-//     row afterwards. Installing a Sieve script (filters.go) and closing a
-//     shared folder (shares.go) work that way: a refusal means nothing was
-//     changed anywhere, and the person is told to try again.
+//     row afterwards. Closing a shared folder (shares.go) works that way:
+//     a refusal means nothing was changed anywhere, and the person is told
+//     to try again.
+//
+//     Since 0.20 the Sieve scripts are NOT such a case any more. The
+//     helper writes them from the database (mda_sieve), the way it writes
+//     the spam scripts, so the row has to exist before it can be asked -
+//     they moved to rule 2. That is the price of being able to write them
+//     at all for a switched-off mailbox, and of being able to write them
+//     AGAIN at every apply, which is what makes a refusal heal instead of
+//     standing until somebody saves the page once more.
 //  2. Where the row has to exist before the helper can do its part (a new
 //     mailbox, a new customer), a refusal must NOT be reported as success:
 //     the person gets errSavedNotApplied, the administrators get a notice,

@@ -11,7 +11,7 @@
     <div class="cols">
       <label>{{.T "From"}} <small>{{.T "optional"}}</small><input type="date" name="ar_from" value="{{$a.From}}"></label>
       <label>{{.T "Until"}} <small>{{.T "optional"}}</small><input type="date" name="ar_until" value="{{$a.Until}}"></label>
-      <label>{{.T "Answer the same sender again after (days)"}}<input type="number" name="ar_days" value="{{$a.Days}}" min="1" max="30" class="num-sm"></label>
+      <label>{{.T "Answer the same sender again after (days)"}}<input type="number" name="ar_days" value="{{if $a.Days}}{{$a.Days}}{{else}}1{{end}}" min="1" max="30" class="num-sm"></label>
     </div>
   </section>
   <section class="panel">

@@ -195,6 +195,34 @@ func (s *Store) APITokens(ctx context.Context) ([]*APIToken, error) {
 	return out, rows.Err()
 }
 
+// APITokenByID finds a token by its id and says whether it is still
+// valid, WITHOUT recording a use: it answers the question "may this still
+// happen?", which is asked when an administrator approves a request the
+// token made earlier, not when the token itself calls (R6/R7 of 0.21).
+//
+// The same three reasons a token stops working here as in
+// APITokenBySecret: gone, expired, or the administrator who approved the
+// connection is no longer an administrator.
+func (s *Store) APITokenByID(ctx context.Context, id string) (*APIToken, error) {
+	if !ValidID(id) {
+		return nil, ErrNotFound
+	}
+	t, err := scanAPIToken(s.db.QueryRow(ctx, `SELECT `+apiTokenCols+` FROM api_tokens WHERE id=$1`, id))
+	if err != nil {
+		return nil, notFound(err)
+	}
+	if t.ExpiresAt != nil && s.now().After(*t.ExpiresAt) {
+		return nil, ErrExpired
+	}
+	if t.ApproverID != 0 {
+		var ok bool
+		if err := s.db.QueryRow(ctx, `SELECT role = 'admin' AND NOT disabled FROM users WHERE id=$1`, t.ApproverID).Scan(&ok); err != nil || !ok {
+			return nil, ErrNotFound
+		}
+	}
+	return t, nil
+}
+
 // APITokenBySecret finds a valid token and records its use.
 func (s *Store) APITokenBySecret(ctx context.Context, tok, ip string) (*APIToken, error) {
 	if !strings.HasPrefix(tok, "ezt_") || len(tok) > 100 {

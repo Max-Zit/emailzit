@@ -167,7 +167,7 @@ func (s *Server) runBackup(ctx context.Context, by string) {
 	fresh.LastRun, fresh.LastOK, fresh.LastError, fresh.LastFile, fresh.LastSize, fresh.LastCopy = b.LastRun, b.LastOK, b.LastError, b.LastFile, b.LastSize, b.LastCopy
 	if b.Mail.Enabled {
 		m := b.Mail
-		fresh.Mail.ResumeAt, fresh.Mail.LastRun, fresh.Mail.LastCustomers, fresh.Mail.LastBytes = m.ResumeAt, m.LastRun, m.LastCustomers, m.LastBytes
+		fresh.Mail.ResumeAt, fresh.Mail.LastRun, fresh.Mail.LastCustomers, fresh.Mail.LastSize = m.ResumeAt, m.LastRun, m.LastCustomers, m.LastSize
 		fresh.Mail.LastError, fresh.Mail.LastFailed, fresh.Mail.LastNotReached = m.LastError, m.LastFailed, m.LastNotReached
 	}
 	_ = s.store.SetSetting(rec, settingBackup, fresh)

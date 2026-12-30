@@ -232,12 +232,39 @@ func trim(s string) string {
 	return s
 }
 
+// headerOf returns the header block of a message.
+//
+// R1 of 0.21: this used to be `bytes.Cut(data, []byte("\n\n"))` inside
+// autoReplied. Messages on this path carry CRLF, so that split found no
+// boundary at all and the WHOLE message counted as the header - which
+// means a line in the BODY reading "Auto-Submitted: auto-replied" passed
+// the one gate that lets a switched-off mailbox send. Nothing could
+// exploit it today (only Dovecot's own delivery reaches this socket), but
+// the check did not do what it said, and it is the only thing standing
+// between "switched off" and "may still send".
+//
+// A message with no blank line at all is a header and nothing else.
+func headerOf(data []byte) []byte {
+	crlf := bytes.Index(data, []byte("\r\n\r\n"))
+	lf := bytes.Index(data, []byte("\n\n"))
+	switch {
+	case crlf < 0 && lf < 0:
+		return data
+	case crlf < 0:
+		return data[:lf]
+	case lf < 0:
+		return data[:crlf]
+	default:
+		return data[:min(crlf, lf)]
+	}
+}
+
 // autoReplied reports whether the message says it is an automatic reply
 // (RFC 3834 Auto-Submitted, which Dovecot's vacation sets to
 // "auto-replied"). Only the header is read, and "no" - what an ordinary
 // message carries when it carries the field at all - does not count.
 func autoReplied(data []byte) bool {
-	head, _, _ := bytes.Cut(data, []byte("\n\n"))
+	head := headerOf(data)
 	for _, line := range strings.SplitAfter(string(head), "\n") {
 		name, v, ok := strings.Cut(line, ":")
 		if !ok || !strings.EqualFold(strings.TrimSpace(name), "Auto-Submitted") {

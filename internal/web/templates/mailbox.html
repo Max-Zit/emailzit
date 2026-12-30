@@ -124,16 +124,18 @@
     <div class="cols">
       <label>{{.T "From"}} <small>{{.T "optional"}}</small><input type="date" name="ar_from" value="{{$ar.From}}"></label>
       <label>{{.T "Until"}} <small>{{.T "optional"}}</small><input type="date" name="ar_until" value="{{$ar.Until}}"></label>
-      <label>{{.T "Answer the same sender again after (days)"}}<input type="number" name="ar_days" value="{{$ar.Days}}" min="1" max="30" class="num-sm"></label>
+      <label>{{.T "Answer the same sender again after (days)"}}<input type="number" name="ar_days" value="{{if $ar.Days}}{{$ar.Days}}{{else}}1{{end}}" min="1" max="30" class="num-sm"></label>
     </div>
     <div><button class="secondary">{{.T "Save"}}</button></div>
   </form>
 </section>
+{{if .Data.Staff}}
 <section class="panel">
   <h2>{{template "icon" "clock"}}{{.T "Bring mail back from a nightly copy"}}</h2>
   <p class="muted">{{.T "A folder somebody deleted, or the whole mailbox, out of one of the nightly copies. The mail goes into a NEW folder; nothing here is replaced or deleted."}}</p>
   <p><a class="btn secondary" href="/mailboxes/{{$m.ID}}/restore">{{.T "Bring mail back"}}</a></p>
 </section>
+{{end}}
 <section class="panel" id="import">
   <h2>{{template "icon" "download"}}{{.T "Bring mail from another server"}}</h2>
   <p class="muted">{{.T "Copies every folder of the old mailbox (IMAP) into this one, with read flags and dates. Messages that are already here are skipped, so you can run it again after moving the MX record."}}</p>

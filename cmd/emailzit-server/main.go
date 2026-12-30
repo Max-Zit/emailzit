@@ -302,8 +302,11 @@ func run() error {
 	log.Info("EmailZit server started", "version", version)
 
 	// A panel that was stopped in the middle of a restore would otherwise
-	// leave a customer's whole mail unsealed on disk (web/mailrestore.go).
+	// leave a customer's whole mail unsealed on disk (web/mailrestore.go),
+	// and a console would poll "running" for ever for the request that was
+	// being carried out when the process stopped.
 	srv.SweepRestores()
+	srv.FailStaleApprovals(ctx)
 	go srv.RunUpdates(ctx)
 	go srv.RunImports(ctx)
 	go srv.RunQuotaWarnings(ctx)

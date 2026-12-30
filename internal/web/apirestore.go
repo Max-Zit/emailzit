@@ -138,8 +138,16 @@ func (s *Server) registerRestoreApproval() {
 		if a != nil && a.DecidedBy != "" {
 			by = a.DecidedBy
 		}
-		if _, err := s.runMailRestore(ctx, m, p, by); err != nil {
+		res, err := s.runMailRestore(ctx, m, p, by)
+		if err != nil {
 			return err
+		}
+		// What the console is told afterwards. The FOLDER is the one the
+		// helper really used, not the one the request promised: a second
+		// restore of the same night goes into "Restored <date> 2", and
+		// FullZit saw exactly that happen on a live server.
+		if a != nil {
+			a.ResultFolder, a.ResultMessages = res.Folder, res.Files
 		}
 		s.countAPIRestore(ctx, a)
 		return nil
@@ -171,7 +179,15 @@ func approvalMailbox(ctx context.Context, s *Server, body []byte) (*store.Mailbo
 	}
 	id, _ := in["mailbox_id"].(string)
 	m, err := s.store.MailboxByID(ctx, store.Staff, id)
-	return m, in, err
+	if err != nil {
+		return nil, in, err
+	}
+	// The same second look as in apiwrite.go: the id was checked when the
+	// call came in, and the link may have changed since (R6/R7).
+	if !s.ctxServes(ctx, m.CustomerID) {
+		return nil, in, errRightGone
+	}
+	return m, in, nil
 }
 
 // restoreAPIError answers a console without handing it the inside of this

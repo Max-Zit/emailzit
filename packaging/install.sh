@@ -104,7 +104,16 @@ if [ -n "$HOSTNAME_ARG" ]; then
     sh /usr/share/emailzit/setup.sh --from-package --hostname "$HOSTNAME_ARG"
 fi
 echo
-echo "EmailZit $VERSION is installed. Open https://${HOSTNAME_ARG:-$(hostname -f)}:8444 and finish the setup."
-echo "The setup token is in /var/lib/emailzit/setup-token.txt."
+# The same question setup.sh asks, and for the same reason: this script
+# has its own copy of the closing lines, so the fix that stopped setup.sh
+# saying "finish the setup" on an upgrade did not reach here. Seen again
+# on the e1 upgrade to 0.20.0, on a server set up weeks earlier.
+EZ_USERS="$(su postgres -c "psql -qtAd emailzit -c 'SELECT count(*) FROM users'" 2>/dev/null || echo 0)"
+if [ "${EZ_USERS:-0}" = 0 ]; then
+    echo "EmailZit $VERSION is installed. Open https://${HOSTNAME_ARG:-$(hostname -f)}:8444 and finish the setup."
+    echo "The setup token is in /var/lib/emailzit/setup-token.txt."
+else
+    echo "EmailZit $VERSION is installed. Open https://${HOSTNAME_ARG:-$(hostname -f)}:8444 and sign in."
+fi
 echo "Only private networks may reach port 8444 until you change it under Network and access;"
 echo "from elsewhere use an SSH tunnel: ssh -L 8444:127.0.0.1:8444 root@<this server>, then https://127.0.0.1:8444"

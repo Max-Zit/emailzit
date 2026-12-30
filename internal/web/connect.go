@@ -96,8 +96,13 @@ type connectData struct {
 	// right, so it is not lost by accident; Code2FA asks for the second
 	// factor instead of the password.
 	HasEnable bool
-	Code2FA   bool
-	TwoAdmins bool
+	// HasRestore says the same about the right to bring mail back
+	// (0.21). What the page shows is what the token gets, so a re-connect
+	// with this box clear takes the right away - which is why the box
+	// starts ticked when the live connection has it.
+	HasRestore bool
+	Code2FA    bool
+	TwoAdmins  bool
 	// Typed is what the administrator typed into the address field, shown
 	// again with the error after a wrong address or confirmation.
 	Typed string
@@ -268,7 +273,7 @@ func (s *Server) connectPageData(r *http.Request, req *store.ConnectRequest, cli
 	d := &connectData{Req: req.ID, ClientName: clientName, Name: req.Name, Origin: req.Origin, Access: req.Access}
 	if c, err := s.store.ConnectClientByOrigin(r.Context(), req.Origin); err == nil {
 		d.Known = strings.TrimPrefix(c.Origin, "https://")
-		d.KnownIP, d.HasEnable = c.Address, c.ExtraEnable
+		d.KnownIP, d.HasEnable, d.HasRestore = c.Address, c.ExtraEnable, c.RestoreEnable
 	}
 	if n, err := s.store.ActiveAdmins(r.Context()); err == nil {
 		d.TwoAdmins = n >= 2
@@ -395,17 +400,24 @@ func (s *Server) handleConnectDecide(w http.ResponseWriter, r *http.Request) {
 		access = store.ConnectRead
 	}
 	extra := d.TwoAdmins && r.FormValue("extra_enable") == "1"
+	// F1 of 0.21: the right to bring mail back out of the nightly copies,
+	// with the folder names that come with it. Off unless the
+	// administrator ticks it, and only where the console may act at all -
+	// a read-only connection has nothing to carry it.
+	restore := access == store.ConnectReadAct && r.FormValue("restore_enable") == "1"
 	code, err := s.store.CreateConnectCode(r.Context(), store.ConnectCode{
 		Client: req.Client, Name: req.Name, Origin: req.Origin, RedirectURI: req.RedirectURI,
 		Challenge: req.Challenge, Access: access, Address: d.KnownIP, ApproverID: u.ID, ExtraEnable: extra,
+		RestoreEnable: restore,
 	})
 	if err != nil {
 		s.serverError(w, r, err)
 		return
 	}
 	_ = s.store.DeleteConnectRequest(r.Context(), req.ID)
-	s.audit(r, "connect.allow", "connect:"+req.Origin, "%s (%s) may %s from %s%s", clientName, req.Origin,
-		access, addr, ifStr(extra, ", and switch mailboxes on with a second administrator", ""))
+	s.audit(r, "connect.allow", "connect:"+req.Origin, "%s (%s) may %s from %s%s%s", clientName, req.Origin,
+		access, addr, ifStr(extra, ", and switch mailboxes on with a second administrator", ""),
+		ifStr(restore, ", and bring mail back from the nightly copies with an administrator's approval", ""))
 	s.connectBack(w, r, req, url.Values{"code": {code}, "state": {req.State}})
 }
 
@@ -558,6 +570,13 @@ func (s *Server) connectHandOut(r *http.Request, c *store.ConnectCode, ip string
 		// whole role.
 		actIn.Scopes = []string{store.ScopeCustomersSuspend, store.ScopeMailboxesWrite,
 			store.ScopeMailboxesOffboard, store.ScopeAuditRead}
+		// 0.21 (F1): and the restore right if the administrator ticked
+		// it. It is added here and nowhere else, so what the Allow page
+		// showed is what the token holds - a re-connect with the box
+		// clear hands out a token without it, which takes it away.
+		if c.RestoreEnable {
+			actIn.Scopes = append(actIn.Scopes, store.ScopeMailboxesRestore)
+		}
 		actIn.Approvals = c.ExtraEnable
 		actTok, actRec, err := s.connectToken(ctx, idOf(rec, false), actIn)
 		if err != nil {
@@ -571,8 +590,8 @@ func (s *Server) connectHandOut(r *http.Request, c *store.ConnectCode, ip string
 		_ = s.store.DeleteAPIToken(ctx, rec.ActTokenID)
 	}
 	saved := &store.ConnectClient{Client: c.Client, Name: c.Name, Origin: c.Origin, RedirectURI: c.RedirectURI,
-		Address: ip, Access: c.Access, ExtraEnable: c.ExtraEnable, ApproverID: c.ApproverID,
-		ReadTokenID: readRec.ID, ActTokenID: actID}
+		Address: ip, Access: c.Access, ExtraEnable: c.ExtraEnable, RestoreEnable: c.RestoreEnable,
+		ApproverID: c.ApproverID, ReadTokenID: readRec.ID, ActTokenID: actID}
 	if rec != nil {
 		saved.ID = rec.ID
 	}

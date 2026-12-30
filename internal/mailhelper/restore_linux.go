@@ -175,11 +175,24 @@ func (s *Server) restoreMail(ctx context.Context, r Request) (*RestoreResult, er
 		res.Bytes += h.Size
 		return nil
 	})
+	// R4 of 0.21: nothing written means the folders are taken away again.
+	// They are made before the first message of each one, so a restore
+	// that writes nothing - every write refused, or a folder that turns
+	// out to hold no mail in this copy after all - used to leave an empty
+	// ".Restored <date>" in the mailbox, unsubscribed, and the next
+	// attempt went to "Restored <date> 2". A folder with SOME mail in it
+	// stays: the mail is really there, and the person is told the name.
+	if res.Files == 0 {
+		for t := range made {
+			removeMaildirFolder(rt, t)
+		}
+		if err != nil {
+			return res, err
+		}
+		return res, errors.New("that folder holds no mail in this copy")
+	}
 	if err != nil {
 		return res, err
-	}
-	if res.Files == 0 {
-		return res, errors.New("that folder holds no mail in this copy")
 	}
 	for t := range made {
 		if err := subscribeFolder(rt, strings.TrimPrefix(t, "."), uid); err != nil {
@@ -192,6 +205,16 @@ func (s *Server) restoreMail(ctx context.Context, r Request) (*RestoreResult, er
 	// Dovecot has to notice a folder somebody else wrote.
 	_, _ = s.Run(ctx, "doveadm", "force-resync", "-u", addr, "*")
 	return res, nil
+}
+
+// removeMaildirFolder takes an EMPTY folder away again. Only ever called
+// for a folder this restore made a moment ago and wrote nothing into, so
+// the three directories are empty and rt.Remove refuses anything else -
+// it cannot delete a folder that holds mail even if it were asked to.
+func removeMaildirFolder(rt *os.Root, name string) {
+	for _, d := range []string{path.Join(name, "cur"), path.Join(name, "new"), path.Join(name, "tmp"), name} {
+		_ = rt.Remove(d)
+	}
 }
 
 // makeMaildirFolder makes a Maildir++ folder with its three directories.

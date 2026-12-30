@@ -30,6 +30,10 @@
     <label class="check"><input type="checkbox" name="extra_enable" value="1" {{if not .Data.TwoAdmins}}disabled{{end}}><span>{{.T "Enable mailboxes, with a second administrator's approval"}}</span></label>
     {{if not .Data.TwoAdmins}}<small class="muted">{{.T "That needs at least two active administrators on this server (nobody approves their own request)."}}</small>
     {{else if .Data.HasEnable}}<small class="muted">{{.T "The connection that exists now has this. Leaving the box empty takes it away."}}</small>{{end}}
+    {{if eq .Data.Access "read_act"}}
+    <label class="check"><input type="checkbox" name="restore_enable" value="1" {{if .Data.HasRestore}}checked{{end}}><span>{{.T "Bring mail back from the nightly copies, into a new folder of the same mailbox. The console can then read the FOLDER NAMES of the mailboxes and how much is in them, never a subject, a sender or content. Every restore still waits for an administrator here."}}</span></label>
+    {{if .Data.HasRestore}}<small class="muted">{{.T "The connection that exists now has this. Leaving the box empty takes it away."}}</small>{{end}}
+    {{end}}
   </fieldset>
   <label>{{.T "Address of that console"}}
     <input name="address" value="{{if .Data.Known}}{{.Data.Known}}{{else}}{{.Data.Typed}}{{end}}" required spellcheck="false" autocomplete="off" inputmode="url" placeholder="console.example.com">

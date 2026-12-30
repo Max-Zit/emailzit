@@ -49,12 +49,19 @@ type MailBackup struct {
 	// to everybody instead of always the same first customers.
 	ResumeAt string `json:"resume_at,omitempty"`
 	// Last* describe the last run.
-	LastRun        time.Time `json:"last_run,omitempty"`
-	LastCustomers  int       `json:"last_customers,omitempty"`
-	LastBytes      int64     `json:"last_bytes,omitempty"`
-	LastError      string    `json:"last_error,omitempty"`
-	LastFailed     int       `json:"last_failed,omitempty"`      // customers whose backup failed
-	LastNotReached int       `json:"last_not_reached,omitempty"` // customers the time limit cut off
+	LastRun       time.Time `json:"last_run,omitempty"`
+	LastCustomers int       `json:"last_customers,omitempty"`
+	// LastSize is a tar size, so it is signed; the page's formatter wants
+	// an unsigned number and reads it through LastBytes() below. It was
+	// called LastBytes until 0.21, which made the template ask the
+	// formatter for an int64 and fail at EXECUTION - so the whole backup
+	// page answered "internal error" from the first mail export onwards,
+	// in every version since 0.12.0. The JSON name stays `last_bytes`:
+	// the settings of every installed server already hold it.
+	LastSize       int64  `json:"last_bytes,omitempty"`
+	LastError      string `json:"last_error,omitempty"`
+	LastFailed     int    `json:"last_failed,omitempty"`      // customers whose backup failed
+	LastNotReached int    `json:"last_not_reached,omitempty"` // customers the time limit cut off
 }
 
 // Limits of the time the nightly run may take.
@@ -70,6 +77,12 @@ func (m MailBackup) RunHours() int {
 	}
 	return m.Hours
 }
+
+// LastBytes is the size of the last run for the page, the same way
+// BackupSettings.LastBytes is (consolebackup.go). A method, not a field:
+// `{{$.Bytes …}}` takes a uint64, and a field of another type is a
+// template error nobody sees until the page is rendered with real data.
+func (m MailBackup) LastBytes() uint64 { return uint64(max(m.LastSize, 0)) } // #nosec G115 -- non-negative
 
 // backupOneCustomer backs up the mail of one customer (tests replace it:
 // the real one needs the root helper).
@@ -145,7 +158,7 @@ func (s *Server) runMailBackup(ctx context.Context, b BackupSettings, by string)
 			continue
 		}
 		out.LastCustomers++
-		out.LastBytes += size
+		out.LastSize += size
 	}
 	if cut >= 0 {
 		// The run did not get round to these. Leaving them out of the

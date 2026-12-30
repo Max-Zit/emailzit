@@ -70,6 +70,14 @@ func (s *Server) Serve(ctx context.Context, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return err
 	}
+	// A helper that was killed in the middle of checking a script would
+	// leave somebody's auto-reply text lying in root's check directory.
+	// It is 0700 and nobody else can read it, but there is no reason for
+	// it to stay: a check that is still running belongs to a request this
+	// process cannot have, because the process is only starting now.
+	if err := os.RemoveAll(sieveCheckDir); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.Log.Warn("the leftovers of a sieve check could not be removed", "dir", sieveCheckDir, "err", err)
+	}
 	_ = os.Remove(path)
 	l, err := net.Listen("unix", path)
 	if err != nil {

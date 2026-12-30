@@ -79,28 +79,33 @@ type ConnectClient struct {
 	Address     string
 	Access      string
 	ExtraEnable bool
-	ApproverID  int64
-	Approver    string
-	ReadTokenID string
-	ActTokenID  string
-	CreatedAt   time.Time
-	LastConnect *time.Time
-	ExpiresAt   *time.Time
-	LastUsedAt  *time.Time
+	// RestoreEnable: the tick that hands the console mailboxes:restore
+	// (0.21). What the page shows is what the token has, so a re-connect
+	// without it takes the right away again.
+	RestoreEnable bool
+	ApproverID    int64
+	Approver      string
+	ReadTokenID   string
+	ActTokenID    string
+	CreatedAt     time.Time
+	LastConnect   *time.Time
+	ExpiresAt     *time.Time
+	LastUsedAt    *time.Time
 }
 
 // ConnectCode is an approved connection waiting to be exchanged.
 type ConnectCode struct {
-	Client      string
-	Name        string
-	Origin      string
-	RedirectURI string
-	Challenge   string
-	Access      string
-	Address     string
-	ExtraEnable bool
-	ApproverID  int64
-	ExpiresAt   time.Time
+	Client        string
+	Name          string
+	Origin        string
+	RedirectURI   string
+	Challenge     string
+	Access        string
+	Address       string
+	ExtraEnable   bool
+	RestoreEnable bool
+	ApproverID    int64
+	ExpiresAt     time.Time
 }
 
 // SaveConnectRequest stores a checked request and returns its id, which is
@@ -169,9 +174,9 @@ func (s *Store) CreateConnectCode(ctx context.Context, c ConnectCode) (string, e
 	}
 	code := "ezc_" + auth.RandomToken(32)
 	_, err := s.db.Exec(ctx, `INSERT INTO connect_codes(hash, client, name, origin, redirect_uri, challenge, access, address,
-		extra_enable, approver_id, created_at, expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+		extra_enable, restore_enable, approver_id, created_at, expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
 		auth.HashToken("connect", code), c.Client, c.Name, c.Origin, c.RedirectURI, c.Challenge, c.Access, c.Address,
-		c.ExtraEnable, c.ApproverID, s.now(), s.now().Add(ConnectCodeLife))
+		c.ExtraEnable, c.RestoreEnable, c.ApproverID, s.now(), s.now().Add(ConnectCodeLife))
 	if err != nil {
 		return "", err
 	}
@@ -213,10 +218,10 @@ func (s *Store) UseConnectCode(ctx context.Context, code, verifier, redirectURI 
 	defer tx.Rollback(ctx)
 	c := &ConnectCode{}
 	err = tx.QueryRow(ctx, `UPDATE connect_codes SET used_at=$2 WHERE hash=$1 AND used_at IS NULL AND expires_at > $2
-		RETURNING client, name, origin, redirect_uri, challenge, access, address, extra_enable, approver_id, expires_at`,
+		RETURNING client, name, origin, redirect_uri, challenge, access, address, extra_enable, restore_enable, approver_id, expires_at`,
 		auth.HashToken("connect", code), s.now()).
 		Scan(&c.Client, &c.Name, &c.Origin, &c.RedirectURI, &c.Challenge, &c.Access, &c.Address, &c.ExtraEnable,
-			&c.ApproverID, &c.ExpiresAt)
+			&c.RestoreEnable, &c.ApproverID, &c.ExpiresAt)
 	if err != nil {
 		return nil, ErrConnectCode
 	}
@@ -232,13 +237,13 @@ func (s *Store) UseConnectCode(ctx context.Context, code, verifier, redirectURI 
 	return c, nil
 }
 
-const connectClientCols = `c.id::text, c.client, c.name, c.origin, c.redirect_uri, c.address, c.access, c.extra_enable,
+const connectClientCols = `c.id::text, c.client, c.name, c.origin, c.redirect_uri, c.address, c.access, c.extra_enable, c.restore_enable,
 	COALESCE(c.approver_id, 0), COALESCE(u.username, ''), COALESCE(c.read_token_id::text, ''), COALESCE(c.act_token_id::text, ''),
 	c.created_at, c.last_connect, t.expires_at, t.last_used_at`
 
 func scanConnectClient(row interface{ Scan(...any) error }) (*ConnectClient, error) {
 	c := &ConnectClient{}
-	err := row.Scan(&c.ID, &c.Client, &c.Name, &c.Origin, &c.RedirectURI, &c.Address, &c.Access, &c.ExtraEnable,
+	err := row.Scan(&c.ID, &c.Client, &c.Name, &c.Origin, &c.RedirectURI, &c.Address, &c.Access, &c.ExtraEnable, &c.RestoreEnable,
 		&c.ApproverID, &c.Approver, &c.ReadTokenID, &c.ActTokenID, &c.CreatedAt, &c.LastConnect, &c.ExpiresAt, &c.LastUsedAt)
 	return c, err
 }
@@ -317,13 +322,14 @@ func (s *Store) SaveConnectClient(ctx context.Context, c *ConnectClient) error {
 		approver = c.ApproverID
 	}
 	now := s.now()
-	_, err := s.db.Exec(ctx, `INSERT INTO connect_clients(id, client, name, origin, redirect_uri, address, access, extra_enable,
+	_, err := s.db.Exec(ctx, `INSERT INTO connect_clients(id, client, name, origin, redirect_uri, address, access, extra_enable, restore_enable,
 		approver_id, read_token_id, act_token_id, created_at, last_connect)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
 		ON CONFLICT (origin) DO UPDATE SET name=EXCLUDED.name, redirect_uri=EXCLUDED.redirect_uri, address=EXCLUDED.address,
-			access=EXCLUDED.access, extra_enable=EXCLUDED.extra_enable, approver_id=EXCLUDED.approver_id,
+			access=EXCLUDED.access, extra_enable=EXCLUDED.extra_enable, restore_enable=EXCLUDED.restore_enable,
+			approver_id=EXCLUDED.approver_id,
 			read_token_id=EXCLUDED.read_token_id, act_token_id=EXCLUDED.act_token_id, last_connect=EXCLUDED.last_connect`,
-		c.ID, c.Client, c.Name, c.Origin, c.RedirectURI, c.Address, c.Access, c.ExtraEnable, approver,
+		c.ID, c.Client, c.Name, c.Origin, c.RedirectURI, c.Address, c.Access, c.ExtraEnable, c.RestoreEnable, approver,
 		read, act, now)
 	return err
 }

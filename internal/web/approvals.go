@@ -41,6 +41,26 @@ var summaryFields = []string{"status", "reason", "role", "username", "display_na
 	"backup", "folder", "whole"}
 
 // fourEyes wraps a risky handler.
+//
+// WHO IT APPLIES TO, written down in 0.21 because until then it was the
+// silent consequence of one `!u.IsStaff()` and read like a hole:
+//
+// Four eyes is about the PROVIDER's own people. A customer login acts
+// only on its own domains, mailboxes and aliases, and is let through at
+// once - it does not wait for the provider to agree to a change in the
+// customer's own mail. That is how the panels of this kind work: in
+// cPanel a user deletes their own mail account the moment they ask, and
+// nobody from the hosting company agrees to it first. Making it
+// otherwise would mean a tenant cannot run their own mail without the
+// provider on duty.
+//
+// What that costs is that `mailbox.delete`, `mailbox.reset-2fa` and
+// `domain.delete` are not four-eyed for a customer acting on their own
+// objects. That is the decision, not an oversight; `fourcustomer_test.go`
+// holds it. Anything that reaches OUTSIDE the customer's own objects must
+// therefore not be a `write` route at all - which is why bringing mail
+// back out of the provider's nightly copies became staff-only in 0.21
+// (A1) instead of being left to four eyes it never reached.
 func (s *Server) fourEyes(action string, h http.HandlerFunc) http.HandlerFunc {
 	if s.approvalHandlers == nil {
 		s.approvalHandlers = map[string]http.HandlerFunc{}
@@ -141,21 +161,20 @@ func (s *Server) handleApprovalDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	// A request that came through the REST API is not an HTTP form: it is
 	// run by its own runner with the stored body.
+	//
+	// 0.21 runs it APART from this page request. It used to run inside it,
+	// which had two consequences the FullZit routine asked to be rid of:
+	// a restore can take minutes, and when the administrator's browser
+	// went away the request context ended it half-written; and a failure
+	// put the request back to 'pending', so a console polling in between
+	// read 'approved' for something that never happened. Now the decision
+	// is written once, the work runs on its own, and what came of it is
+	// in `result` for the console to read.
 	if a.APITokenID != "" {
-		if err := s.runAPIApproval(r.Context(), a); err != nil {
-			// The change did not happen, so the request goes back to
-			// waiting: neither this page nor the console that asked may
-			// be told that something was done.
-			if rerr := s.store.ReopenApproval(r.Context(), a.ID); rerr != nil {
-				s.log.Error("the approval could not be put back to waiting", "approval", a.ID, "err", rerr)
-			}
-			s.audit(r, "approval.failed", target, "%s %s could not be run: %s", a.Action, a.Target, err.Error())
-			s.redirectErr(w, r, "/approvals", "The approved change could not be run.")
-			return
-		}
 		s.audit(r, "approval.approve", target, "%s %s requested by the API token %s, approved by %s",
 			a.Action, a.Target, a.Requester, u.Username)
-		s.redirect(w, r, "/approvals", "Approved and done.")
+		s.startAPIApproval(a, u.Username)
+		s.redirect(w, r, "/approvals", "Approved. It is being carried out; the console is told what came of it.")
 		return
 	}
 	h := s.approvalHandlers[a.Action]

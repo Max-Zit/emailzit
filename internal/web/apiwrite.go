@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/max-zit/emailzit/internal/mailhelper"
 	"github.com/max-zit/emailzit/internal/sieve"
 	"github.com/max-zit/emailzit/internal/store"
 )
@@ -219,7 +220,10 @@ func (s *Server) apiStoreApproval(w http.ResponseWriter, r *http.Request, key, a
 	}
 	t := apiToken(r)
 	a := &store.Approval{Action: action, Path: r.URL.Path, Target: target, Summary: trimLen(summary, 200),
-		Form: s.store.SealSecret("approval", string(raw)), APITokenID: t.ID}
+		Form: s.store.SealSecret("approval", string(raw)), APITokenID: t.ID,
+		// The right this call needed, so it can be asked for again when
+		// an administrator approves it (R6/R7).
+		NeedScope: apiNeedScope(r)}
 	if err := s.store.CreateApproval(r.Context(), a); err != nil {
 		s.apiInternal(w, r, err)
 		return
@@ -234,6 +238,11 @@ func (s *Server) apiStoreApproval(w http.ResponseWriter, r *http.Request, key, a
 	})
 }
 
+// errRightGone is what a stored request gets when the console that asked
+// for it may no longer ask. It is a uiMsg, so the sentence reaches the
+// console as the reason instead of a line of our own insides.
+var errRightGone = uiMsg("the connection no longer has this right")
+
 // runAPIApproval runs an approved API request. The approving
 // administrator is the one in the audit line: it is their decision.
 func (s *Server) runAPIApproval(ctx context.Context, a *store.Approval) error {
@@ -241,11 +250,56 @@ func (s *Server) runAPIApproval(ctx context.Context, a *store.Approval) error {
 	if run == nil {
 		return fmt.Errorf("unknown API action %q", a.Action)
 	}
+	// R6/R7 of 0.21: a stored request must not outlive the right it was
+	// made with. Until now nothing here looked at the token again - not
+	// whether it still existed, not whether it had expired, not whether
+	// it still carried the right - so a request made before a token was
+	// deleted, expired or narrowed was still carried out afterwards. It
+	// matters from 0.21 on in particular, because unticking the restore
+	// box on a re-connect is exactly how that right is taken away.
+	ctx, err := s.approvalTokenCtx(ctx, a)
+	if err != nil {
+		return err
+	}
 	raw, err := s.store.OpenSecret("approval", a.Form)
 	if err != nil {
 		return err
 	}
 	return run(ctx, a, []byte(raw))
+}
+
+// approvalTokenCtx checks the token behind a stored request and puts it,
+// with the HostZit link it belongs to, into the context - so a runner can
+// ask which customers that console may touch, the same question
+// apiServes answers during a call.
+func (s *Server) approvalTokenCtx(ctx context.Context, a *store.Approval) (context.Context, error) {
+	if a.APITokenID == "" {
+		return ctx, nil // a request of the panel's own four eyes
+	}
+	t, err := s.store.APITokenByID(ctx, a.APITokenID)
+	if err != nil {
+		s.log.Warn("an approved request belongs to a token that is gone or expired",
+			"approval", a.ID, "action", a.Action, "err", err)
+		return ctx, errRightGone
+	}
+	if a.NeedScope != "" && !t.Has(a.NeedScope) {
+		s.log.Warn("an approved request needs a right the token no longer has",
+			"approval", a.ID, "action", a.Action, "scope", a.NeedScope)
+		return ctx, errRightGone
+	}
+	ctx = context.WithValue(ctx, apiCtxKey{}, t)
+	if l, err := s.store.HostZitLinkByToken(ctx, t.ID); err == nil {
+		ctx = context.WithValue(ctx, apiLinkKey{}, l)
+	}
+	return ctx, nil
+}
+
+// ctxServes is apiServes without a request: whether the console behind an
+// approved request may see this customer. A token with no HostZit link
+// (the billing system's) sees everything, as it always did.
+func (s *Server) ctxServes(ctx context.Context, customerID string) bool {
+	l, _ := ctx.Value(apiLinkKey{}).(*store.HostZitLink)
+	return s.store.LinkServes(ctx, l, customerID)
 }
 
 // apiApprovals answers what became of a stored request. A token sees only
@@ -270,13 +324,34 @@ func (s *Server) apiApprovalState(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusNotFound, "not_found", "no such approval", "")
 		return
 	}
+	// result and the fields with it are 0.21. They are null while there is
+	// nothing to say (still waiting, or rejected) and then move forward
+	// only: running -> done or failed. Before this a console could read
+	// "approved" for a change that failed a moment later and was put back
+	// to "pending", which is what the FullZit routine asked to be rid of.
 	out := map[string]any{"approval_id": a.ID, "status": a.Status, "action": a.Action, "target": a.Target,
-		"requested_at": a.RequestedAt.UTC(), "decided_at": nil, "decided_by": nil}
+		"requested_at": a.RequestedAt.UTC(), "decided_at": nil, "decided_by": nil,
+		"result": nil, "result_message": nil, "result_folder": nil, "result_messages": nil, "result_at": nil}
 	if a.DecidedAt != nil {
 		out["decided_at"] = a.DecidedAt.UTC()
 	}
 	if a.DecidedBy != "" {
 		out["decided_by"] = a.DecidedBy
+	}
+	if a.Result != "" {
+		out["result"] = a.Result
+		if a.ResultMessage != "" {
+			out["result_message"] = a.ResultMessage
+		}
+		if a.ResultFolder != "" {
+			out["result_folder"] = a.ResultFolder
+		}
+		if a.ResultMessages > 0 {
+			out["result_messages"] = a.ResultMessages
+		}
+		if a.ResultAt != nil {
+			out["result_at"] = a.ResultAt.UTC()
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -842,7 +917,17 @@ func (s *Server) registerAPIApprovals() {
 		}
 		id, _ := in["mailbox_id"].(string)
 		m, err := s.store.MailboxByID(ctx, store.Staff, id)
-		return m, in, err
+		if err != nil {
+			return nil, in, err
+		}
+		// Read with the staff scope, because the stored id was already
+		// checked when the call came in - but the link may have changed
+		// in the meantime, so ask again whether this console still serves
+		// that customer (the second half of R6/R7).
+		if !s.ctxServes(ctx, m.CustomerID) {
+			return nil, in, errRightGone
+		}
+		return m, in, nil
 	}
 	s.registerAPIApproval(apiActionMailboxDisable, func(ctx context.Context, a *store.Approval, body []byte) error {
 		m, _, err := mailboxOf(ctx, body)
@@ -1041,4 +1126,61 @@ func (s *Server) sendNewPasswordLink(ctx context.Context, m *store.Mailbox, to, 
 		return nil, errMailNotSent
 	}
 	return link, nil
+}
+
+// startAPIApproval carries out an approved API request apart from the
+// page that approved it, and writes down what came of it.
+//
+// Apart, because the work can take minutes (a restore reads a whole
+// customer's mail off the backup target) and because the administrator's
+// browser must not be able to end it by going away. The state only ever
+// moves forward - 'running' to 'done' or 'failed' - so a console that
+// reads an answer once never has to ask whether it still holds.
+func (s *Server) startAPIApproval(a *store.Approval, by string) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), mailhelper.ExportTimeout)
+		defer cancel()
+		result, msg := store.ResultDone, ""
+		if err := s.runAPIApproval(ctx, a); err != nil {
+			result, msg = store.ResultFailed, s.approvalResultText(err)
+			s.log.Error("an approved API request could not be carried out",
+				"approval", a.ID, "action", a.Action, "target", a.Target, "err", err)
+			_ = s.store.Audit(ctx, by, "local", "approval.failed", fmt.Sprintf("approval:%d", a.ID),
+				fmt.Sprintf("%s %s could not be run: %s", a.Action, a.Target, err.Error()))
+		}
+		if err := s.store.FinishApproval(ctx, a.ID, result, msg, a.ResultFolder, a.ResultMessages); err != nil {
+			s.log.Error("what came of an approved request could not be written down",
+				"approval", a.ID, "result", result, "err", err)
+		}
+	}()
+}
+
+// approvalResultText is the sentence a console reads when its request
+// failed. A sentence meant for a person (uiMsg) is passed on, because
+// that is what it is for; anything else becomes one line and stays in the
+// log - an approval can touch the backup target over SSH, and its host
+// name, paths and key fingerprints are nobody's business.
+func (s *Server) approvalResultText(err error) string {
+	var say uiMsg
+	if errors.As(err, &say) {
+		return say.Error()
+	}
+	return "the change could not be carried out; an administrator of this EmailZit can see why in the log"
+}
+
+// FailStaleApprovals ends a request that was still being carried out when
+// the server stopped. Nothing can be running at start-up: the job died
+// with the process. Without it a console would poll "running" for ever
+// (FullZit's condition, 2026-12-30). The sentence says what it cannot
+// know - whether anything was written - rather than claiming nothing was.
+func (s *Server) FailStaleApprovals(ctx context.Context) {
+	n, err := s.store.FailStaleApprovals(ctx,
+		"interrupted when the server stopped; part of the change may have been made")
+	switch {
+	case err != nil:
+		s.log.Error("the interrupted approvals could not be ended", "err", err)
+	case n > 0:
+		s.log.Warn("approved requests were still being carried out when the server stopped; "+
+			"they are marked as failed", "count", n)
+	}
 }

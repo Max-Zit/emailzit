@@ -158,13 +158,25 @@ func (s *Server) writeSieveScript(ctx context.Context, customer, home string, ui
 		// hand, an older version), so it is set either way below.
 		return s.activateSieve(homeDir, uid)
 	}
-	// The temporary file keeps the .sieve ending: the compiler derives its
-	// own output name from it, and a name it does not recognise as a
-	// script is the kind of surprise that would break every save.
+	// Check it BEFORE it goes anywhere near the mail home: a script
+	// Dovecot would refuse must not become the active one. ManageSieve
+	// used to do this for us.
+	//
+	// R2 of 0.21: the compiler used to be pointed at the temporary file
+	// inside the mailbox's own directory, by PATH. Everything else the
+	// helper does in a mail home goes through openat/renameat with
+	// O_NOFOLLOW exactly so that a swapped directory cannot steer a root
+	// write - and then root ran a compiler that resolved a path in that
+	// same directory by name, which drops the rule the rest of the file
+	// keeps. Nothing could exploit it (a mail user has no shell, and IMAP
+	// cannot make a symlink there), but the fix is simpler than the
+	// argument: the compiler now only ever sees a directory root made and
+	// root owns.
+	if err := s.checkSieve(ctx, script); err != nil {
+		return err
+	}
 	tmp := sieve.ScriptName + ".new.sieve"
-	tmpBin := sieve.ScriptName + ".new.svbin"
 	_ = removeAt(dir, tmp)
-	_ = removeAt(dir, tmpBin)
 	f, err := createAt(dir, tmp, 0o600)
 	if err != nil {
 		return err
@@ -180,15 +192,8 @@ func (s *Server) writeSieveScript(ctx context.Context, customer, home string, ui
 		_ = removeAt(dir, tmp)
 		return werr
 	}
-	// Compile the temporary file: a script Dovecot would refuse must not
-	// become the active one. ManageSieve used to do this for us.
-	if err := s.compileSieve(ctx, filepath.Join(home, sieveDir, tmp), filepath.Join(home, sieveDir, tmpBin)); err != nil {
-		_ = removeAt(dir, tmp)
-		_ = removeAt(dir, tmpBin)
-		return err
-	}
-	_ = removeAt(dir, tmpBin)
 	if err := renameAt(dir, tmp, name); err != nil {
+		_ = removeAt(dir, tmp)
 		return err
 	}
 	// The old compiled script is older than the new source, so Dovecot
@@ -213,16 +218,50 @@ func (s *Server) activateSieve(homeDir *os.File, uid int) error {
 	return renameAt(homeDir, tmp, sieveActive)
 }
 
-// compileSieve runs the Dovecot compiler over a script. Its message is
-// what the person reads, so the first line of it is kept.
-func (s *Server) compileSieve(ctx context.Context, src, out string) error {
+// sieveCheckDir is where a script is compiled before it is written into
+// anybody's mail home: root's own directory, 0700, under the panel's
+// state directory. The compiler runs as root and resolves the paths it
+// is given by name, so the only directory it is ever given is this one.
+const sieveCheckDir = "/var/lib/emailzit/sieve-check"
+
+// checkSieve compiles the script in a directory of the helper's own and
+// answers what the person reads when the mail server refuses it.
+//
+// A directory that cannot be made is treated exactly like a compiler
+// that cannot be run (see compileSieve): the script is written unchecked
+// and the log says why, rather than every save of every mailbox failing.
+func (s *Server) checkSieve(ctx context.Context, script string) error {
 	if _, err := os.Stat(sievec); err != nil {
-		// No compiler on this machine (an installation without the Sieve
-		// package): write the script anyway rather than refuse every
-		// change, and say so in the log.
 		s.Log.Warn("no sieve compiler: the script is not checked", "path", sievec)
 		return nil
 	}
+	if err := os.MkdirAll(sieveCheckDir, 0o700); err != nil {
+		s.Log.Warn("the sieve check directory could not be made: the script is not checked", "err", err)
+		return nil
+	}
+	dir, err := os.MkdirTemp(sieveCheckDir, "check")
+	if err != nil {
+		s.Log.Warn("the sieve check directory could not be made: the script is not checked", "err", err)
+		return nil
+	}
+	defer func() {
+		if err := os.RemoveAll(dir); err != nil {
+			s.Log.Warn("a sieve check directory was left behind", "dir", dir, "err", err)
+		}
+	}()
+	// The name keeps the .sieve ending: the compiler decides from it that
+	// this is a script at all.
+	src := filepath.Join(dir, "check.sieve")
+	if err := os.WriteFile(src, []byte(script), 0o600); err != nil {
+		s.Log.Warn("the script could not be written for checking: it is not checked", "err", err)
+		return nil
+	}
+	return s.compileSieve(ctx, src, filepath.Join(dir, "check.svbin"))
+}
+
+// compileSieve runs the Dovecot compiler over a script. Its message is
+// what the person reads, so the first line of it is kept.
+func (s *Server) compileSieve(ctx context.Context, src, out string) error {
 	ctx, cancel := context.WithTimeout(ctx, sievecWait)
 	defer cancel()
 	msgs, err := exec.CommandContext(ctx, sievec, src, out).CombinedOutput() // #nosec G204 -- our own paths
@@ -249,11 +288,15 @@ func (s *Server) compileSieve(ctx context.Context, src, out string) error {
 	return errors.New("the mail server refuses this script: " + clipLine(msg))
 }
 
-// clipLine keeps a compiler message short enough for a page.
+// clipLine keeps a compiler message short enough for a page. It counts
+// runes, not bytes: a mailbox name or a folder name in the compiler's
+// message can be any language, and cutting at a byte would leave half a
+// character in a sentence somebody reads.
 func clipLine(s string) string {
 	const max = 200
-	if len(s) > max {
-		return s[:max] + "…"
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max]) + "…"
 	}
 	return s
 }

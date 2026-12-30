@@ -26,9 +26,20 @@ type apiCtxKey struct{}
 
 type apiLinkKey struct{}
 
+// apiScopeKey carries the right the current route needed.
+type apiScopeKey struct{}
+
 func apiToken(r *http.Request) *store.APIToken {
 	t, _ := r.Context().Value(apiCtxKey{}).(*store.APIToken)
 	return t
+}
+
+// apiNeedScope is the right this route needed, so that a request stored
+// to wait for an administrator can be checked against the token again
+// when it is carried out, minutes or hours later.
+func apiNeedScope(r *http.Request) string {
+	sc, _ := r.Context().Value(apiScopeKey{}).(string)
+	return sc
 }
 
 // apiLink is the HostZit link the token of this call belongs to, or nil
@@ -269,14 +280,20 @@ func (s *Server) apiAuth(scope string, alsoRead bool, next http.HandlerFunc) htt
 			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+missing, "")
 			return
 		}
-		s.apiWithToken(w, r, t, next)
+		s.apiWithToken(w, r, t, scope, next)
 	})
 }
 
 // apiWithToken puts the token (and the HostZit link it belongs to) into
-// the request and runs the call.
-func (s *Server) apiWithToken(w http.ResponseWriter, r *http.Request, t *store.APIToken, next http.HandlerFunc) {
+// the request and runs the call. scope is the right this route needed, so
+// a request that WAITS for an administrator can record it and have it
+// checked again when it is finally carried out (R6/R7 of 0.21); "" for a
+// route that needs no particular right.
+func (s *Server) apiWithToken(w http.ResponseWriter, r *http.Request, t *store.APIToken, scope string, next http.HandlerFunc) {
 	ctx := context.WithValue(r.Context(), apiCtxKey{}, t)
+	if scope != "" && scope != anyScope {
+		ctx = context.WithValue(ctx, apiScopeKey{}, scope)
+	}
 	switch l, err := s.store.HostZitLinkByToken(r.Context(), t.ID); {
 	case err == nil:
 		ctx = context.WithValue(ctx, apiLinkKey{}, l)
@@ -308,7 +325,11 @@ var apiFeatures = []string{"customers", "usage", "sso", "exports", "imports", "h
 	"read-scope", "instance-id", "domains", "mailboxes", "aliases", "server-status", "trusted-api-clients",
 	// 0.16: managing mailboxes
 	"mailboxes.disable", "sessions.revoke", "mailboxes.create", "mailboxes.forward",
-	"mailboxes.auto-reply", "mailboxes.delegate", "audit.read", "approvals"}
+	"mailboxes.auto-reply", "mailboxes.delegate", "audit.read", "approvals",
+	// 0.21: bringing mail back out of a nightly copy. ONE name for both
+	// calls - listing the copies and starting a restore are one right and
+	// one feature (agreed with FullZit, 2026-12-30).
+	"mailboxes.restore"}
 
 // apiInfo says what this server is. Without a token it answers what it
 // always has. With one it adds the installation's own id and what the
@@ -854,6 +875,6 @@ func (s *Server) apiAuthAny(next http.HandlerFunc, scopes ...string) http.Handle
 			apiError(w, http.StatusForbidden, "forbidden", "the token lacks the permission "+strings.Join(scopes, " or "), "")
 			return
 		}
-		s.apiWithToken(w, r, t, next)
+		s.apiWithToken(w, r, t, "", next)
 	})
 }

@@ -444,7 +444,7 @@ func (s *Server) Handler() http.Handler {
 	write("POST /mailboxes/{id}/share", s.handleMailboxShare)
 	write("POST /mailboxes/{id}/share/delete", s.handleMailboxShareDelete)
 	write("POST /mailboxes/{id}/delete", s.fourEyes("mailbox.delete", s.handleMailboxDelete))
-	s.restoreRoutes(app, write)
+	s.restoreRoutes(write, staff, staffWrite)
 	app("GET /aliases", s.handleAliases)
 	write("POST /aliases/{id}", s.handleAliasUpdate)
 	write("POST /aliases/{id}/delete", s.handleAliasDelete)

@@ -10,7 +10,11 @@
       <td><b>{{.Action}}</b><br><code class="small">{{.Path}}</code>{{if .Summary}}<br><span class="muted small">{{.Summary}}</span>{{end}}</td>
       <td>{{.Requester}}</td>
       <td class="hide-sm muted">{{$.Time .RequestedAt}}</td>
-      <td>{{if eq .Status "pending"}}<span class="badge warn">{{$.T "Waiting"}}</span>{{else if eq .Status "approved"}}<span class="badge ok"><i></i>{{$.T "Approved"}}</span> <span class="muted small">{{.DecidedBy}}</span>{{else if eq .Status "rejected"}}<span class="badge bad">{{$.T "Rejected"}}</span> <span class="muted small">{{.DecidedBy}}</span>{{else}}<span class="badge">{{$.T "Expired"}}</span>{{end}}</td>
+      <td>{{if eq .Status "pending"}}<span class="badge warn">{{$.T "Waiting"}}</span>{{else if eq .Status "approved"}}<span class="badge ok"><i></i>{{$.T "Approved"}}</span> <span class="muted small">{{.DecidedBy}}</span>{{else if eq .Status "rejected"}}<span class="badge bad">{{$.T "Rejected"}}</span> <span class="muted small">{{.DecidedBy}}</span>{{else}}<span class="badge">{{$.T "Expired"}}</span>{{end}}
+        {{/* 0.21: a request of a console is carried out apart from this page, so what came of it is shown here - otherwise the administrator who approved it would never learn that it failed. */}}
+        {{if eq .Result "running"}}<br><span class="badge warn">{{$.T "Being carried out"}}</span>
+        {{else if eq .Result "done"}}<br><span class="muted small">{{$.T "Carried out"}}{{if .ResultFolder}}: {{.ResultFolder}}{{end}}{{if .ResultAt}} · {{$.Time .ResultAt}}{{end}}</span>
+        {{else if eq .Result "failed"}}<br><span class="badge bad">{{$.T "Not carried out"}}</span>{{if .ResultMessage}} <span class="bad small">{{$.T .ResultMessage}}</span>{{end}}{{end}}</td>
       <td class="actions">{{if eq .Status "pending"}}
         {{if and $.User.IsAdmin (ne .RequestedBy $.Data.Me)}}<form method="post" action="/approvals/{{.ID}}" data-confirm="{{$.T "Approve and run this change now?"}}"><input type="hidden" name="decision" value="approve"><button class="primary sm">{{$.T "Approve"}}</button></form>{{end}}
         {{if or $.User.IsAdmin (eq .RequestedBy $.Data.Me)}}<form method="post" action="/approvals/{{.ID}}"><input type="hidden" name="decision" value="reject"><button class="ghost sm">{{if eq .RequestedBy $.Data.Me}}{{$.T "Withdraw"}}{{else}}{{$.T "Reject"}}{{end}}</button></form>{{end}}

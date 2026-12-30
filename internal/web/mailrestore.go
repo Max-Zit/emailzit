@@ -378,7 +378,11 @@ func (s *Server) restoreErrText(err error) string {
 		return say.Error()
 	}
 	s.log.Error("bringing mail back failed", "err", err)
-	return "The mail could not be brought back. Look at the log of the panel."
+	// uiMsg, although nothing here is an error any more: it is the only
+	// form the catalog extractor reads, and a sentence a person sees in
+	// English while the rest of the page is in their language is a bug of
+	// its own (R3 of 0.21).
+	return uiMsg("The mail could not be brought back. Look at the log of the panel.").Error()
 }
 
 // restoreSpaceReserve is how much has to stay free where the unsealed

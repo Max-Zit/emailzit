@@ -107,8 +107,12 @@ func (s *Server) requireUser(next http.HandlerFunc) http.Handler {
 			return
 		}
 		// a one-click session (HostZit, billing) is not stopped: the customer
-		// never used the password, like a cPanel session from WHM
-		if u.MustChangePassword && !oneClick(r) && r.URL.Path != "/account" && r.URL.Path != "/account/password" {
+		// never used the password, like a cPanel session from WHM - and
+		// neither is a company sign-in, for the same reason (F4): that
+		// person was never given the temporary password, so demanding it
+		// locks them out of everything but this page.
+		if u.MustChangePassword && !oneClick(r) && !companySignIn(r) &&
+			r.URL.Path != "/account" && r.URL.Path != "/account/password" {
 			http.Redirect(w, r, "/account", http.StatusSeeOther)
 			return
 		}
@@ -708,6 +712,25 @@ func (s *Server) customerActive(ctx context.Context, u *store.User) bool {
 func oneClick(r *http.Request) bool {
 	x := sessionFrom(r)
 	return x != nil && (x.Via == store.ViaSSO || x.Via == store.ViaActing)
+}
+
+// companySignIn reports a session opened by the company sign-in (OIDC).
+//
+// F4 of the FullZit review, seen on a running server: staff made in the
+// panel carry MustChangePassword, and requireUser sent such a user to
+// /account until they chose a password. Somebody who only ever uses the
+// company sign-in never received the temporary password, so /account
+// asked them for a "current password" that does not exist for them, and
+// they could open NOTHING else - for ever.
+//
+// It is deliberately NOT folded into oneClick. oneClick also means "this
+// person may set a first password without giving the current one", and a
+// company session must not get that: a stolen session would turn into a
+// password. So the forced change is skipped here, while users.go keeps
+// asking for the current password if such a person does set one.
+func companySignIn(r *http.Request) bool {
+	x := sessionFrom(r)
+	return x != nil && x.Via == store.ViaCompany
 }
 
 // acting reports a session of a HostZit administrator working in the
